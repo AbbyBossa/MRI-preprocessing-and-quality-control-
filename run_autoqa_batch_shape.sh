@@ -1,39 +1,50 @@
 #!/bin/bash
+# ============================================================
+# run_autoqa_batch_shape.sh
+# Sequential two-phase AutoQA batch script
+# Edit the USER CONFIGURATION section before submitting
+# ============================================================
+
+# --- SLURM SETTINGS ---
 #SBATCH --job-name=shape_autoqa
-#SBATCH --output=/scratch/abossa/Shape_Volume_Project/AutoQA_Outputs/logs/slurm_%j.out
-#SBATCH --error=/scratch/abossa/Shape_Volume_Project/AutoQA_Outputs/logs/slurm_%j.err
+#SBATCH --output=<path/to/your/logs/directory>/slurm_%j.out
+#SBATCH --error=<path/to/your/logs/directory>/slurm_%j.err
 #SBATCH --time=4-00:00:00
 #SBATCH --ntasks=1
 #SBATCH --cpus-per-task=1
 #SBATCH --mem=16G
 #SBATCH --partition=standard
+# Example: #SBATCH --output=/scratch/yourname/MyProject/AutoQA_Outputs/logs/slurm_%j.out
 
 # =============================================================================
-# run_autoqa_batch_shape.sh
-# Sequential two-phase AutoQA batch script — Shape Volume Project
-#
-# PHASE 1: Conform all 100 subjects one at a time (sequential, reliable)
-#          - mri_convert --conform
-#          - verify 256x256x256
-#          - create Freesurfer_Conformed/sub-XX/mri/orig.mgz
-#
-# PHASE 2: Run AutoQA once after all subjects are conformed
-#
-# Runtime estimate: ~1 min per subject conform × 100 = ~2 hrs for Phase 1
-#                   ~2-3 min per subject AutoQA × 100 = ~4 hrs for Phase 2
-#                   Total: ~6 hours — safe to run overnight
+# USER CONFIGURATION — Edit all variables in this section
 # =============================================================================
 
-# ─── PATHS ───────────────────────────────────────────────────────────────────
-DEMONS_DIR="/scratch/abossa/Shape_Volume_Project/MedialDemons_Output"
-FS_DIR="/scratch/abossa/Shape_Volume_Project/Freesurfer_Output"
-CONFORMED_DIR="/scratch/abossa/Shape_Volume_Project/Freesurfer_Conformed"
-AUTOQA_OUT="/scratch/abossa/Shape_Volume_Project/AutoQA_Outputs"
-AUTOQA_SH="/scratch/abossa/ENIGMA_shape/AutoQA_prep/AutoQA.sh"
-GROUP_CSV="/scratch/abossa/Shape_Volume_Project/Shape_Volume_GroupFile.csv"
+# --- PATHS ---
+DEMONS_DIR="<path/to/your/MedialDemons/output/directory>"     # Output from Medial Demons step
+FS_DIR="<path/to/your/FreeSurfer/output/directory>"           # Directory containing subject FreeSurfer folders
+CONFORMED_DIR="<path/to/your/conformed/output/directory>"     # Where conformed subject folders will be saved
+AUTOQA_OUT="<path/to/your/AutoQA/output/directory>"           # Root output directory for AutoQA results
+AUTOQA_SH="<path/to/AutoQA.sh>"                               # Full path to the AutoQA shell script
+GROUP_CSV="<path/to/your/group/file.csv>"                     # Group CSV file for AutoQA
+
+# Example paths:
+# DEMONS_DIR="/scratch/yourname/MyProject/MedialDemons_Output"
+# FS_DIR="/scratch/yourname/MyProject/Freesurfer_Output"
+# CONFORMED_DIR="/scratch/yourname/MyProject/Freesurfer_Conformed"
+# AUTOQA_OUT="/scratch/yourname/MyProject/AutoQA_Outputs"
+# AUTOQA_SH="/scratch/yourname/ENIGMA_shape/AutoQA_prep/AutoQA.sh"
+# GROUP_CSV="/scratch/yourname/MyProject/Shape_Volume_GroupFile.csv"
+
+# --- SUBJECT COUNT (used in final summary only) ---
+TOTAL_SUBJECTS=100                                             # Update to match your cohort size
+
+# =============================================================================
+# RUN — No edits needed below this line
+# =============================================================================
+
+# --- DERIVED PATHS ---
 LOG_DIR="${AUTOQA_OUT}/logs"
-
-# ─── SETUP ───────────────────────────────────────────────────────────────────
 mkdir -p "$AUTOQA_OUT" "$LOG_DIR"
 
 MASTER_LOG="${LOG_DIR}/autoqa_batch_${SLURM_JOB_ID}.log"
@@ -44,11 +55,17 @@ echo " Shape Volume AutoQA Batch — $(date)"         | tee -a "$MASTER_LOG"
 echo " SLURM Job ID : $SLURM_JOB_ID"               | tee -a "$MASTER_LOG"
 echo "=============================================" | tee -a "$MASTER_LOG"
 
-# ─── LOAD FREESURFER ─────────────────────────────────────────────────────────
+# --- LOAD FREESURFER ---
 module load freesurfer
 
 # =============================================================================
 # PHASE 1: Conform all subjects sequentially
+# - mri_convert --conform
+# - verify 256x256x256
+# - create Freesurfer_Conformed/sub-XX/mri/orig.mgz
+# Runtime estimate: ~1 min per subject
+# Only need to run this section if voxels are not 1x1x1
+# mri_convert command not needed if voxels are 1x1x1 (can run AutoQA script solo)
 # =============================================================================
 echo "" | tee -a "$MASTER_LOG"
 echo "─── PHASE 1: Conforming all subjects — $(date) ───" | tee -a "$MASTER_LOG"
@@ -68,7 +85,6 @@ for SUBJ_PATH in "$DEMONS_DIR"/sub-*; do
 
     echo "[$(date +%H:%M:%S)] Conforming $SUBJ..." | tee -a "$MASTER_LOG"
 
-    # Check orig.mgz exists
     if [ ! -f "$ORIG_MGZ" ]; then
         echo "  [ERROR] orig.mgz not found" | tee -a "$MASTER_LOG" "$SUBJ_LOG"
         echo "$SUBJ — missing orig.mgz" >> "$FAIL_LOG"
@@ -76,7 +92,6 @@ for SUBJ_PATH in "$DEMONS_DIR"/sub-*; do
         continue
     fi
 
-    # Conform T1
     mri_convert "$ORIG_MGZ" "$CONFORMED_MGZ" --conform >> "$SUBJ_LOG" 2>&1
     if [ $? -ne 0 ]; then
         echo "  [ERROR] mri_convert failed" | tee -a "$MASTER_LOG" "$SUBJ_LOG"
@@ -85,7 +100,6 @@ for SUBJ_PATH in "$DEMONS_DIR"/sub-*; do
         continue
     fi
 
-    # Verify 256x256x256
     DIMS=$(mri_info "$CONFORMED_MGZ" 2>/dev/null | grep "dimensions:" | awk '{print $2, $3, $4, $5, $6, $7}')
     if ! echo "$DIMS" | grep -q "256 x 256 x 256"; then
         echo "  [ERROR] Wrong dimensions: $DIMS" | tee -a "$MASTER_LOG" "$SUBJ_LOG"
@@ -94,7 +108,6 @@ for SUBJ_PATH in "$DEMONS_DIR"/sub-*; do
         continue
     fi
 
-    # Create conformed directory and copy
     mkdir -p "$CONFORMED_SUBJ_DIR"
     cp "$CONFORMED_MGZ" "$CONFORMED_DEST" >> "$SUBJ_LOG" 2>&1
     if [ $? -ne 0 ]; then
@@ -115,7 +128,8 @@ echo "  ✓ Conformed : $CONFORM_SUCCESS"             | tee -a "$MASTER_LOG"
 echo "  ✗ Failed    : $CONFORM_FAIL"                | tee -a "$MASTER_LOG"
 
 # =============================================================================
-# PHASE 2: Run AutoQA once across all subjects
+# PHASE 2: Run AutoQA across all subjects
+# Runtime estimate: ~2-3 min per subject
 # =============================================================================
 echo "" | tee -a "$MASTER_LOG"
 echo "─── PHASE 2: Running AutoQA — $(date) ───"    | tee -a "$MASTER_LOG"
@@ -160,11 +174,11 @@ else
     echo "  [WARN] Quickcheck directory not found — skipping" | tee -a "$MASTER_LOG"
 fi
 
-# ─── FINAL SUMMARY ───────────────────────────────────────────────────────────
+# --- FINAL SUMMARY ---
 echo "" | tee -a "$MASTER_LOG"
 echo "=============================================" | tee -a "$MASTER_LOG"
 echo " ALL DONE — $(date)"                          | tee -a "$MASTER_LOG"
-echo "  Phase 1 conformed : $CONFORM_SUCCESS / 100" | tee -a "$MASTER_LOG"
+echo "  Phase 1 conformed : $CONFORM_SUCCESS / ${TOTAL_SUBJECTS}" | tee -a "$MASTER_LOG"
 echo "  Phase 1 failed    : $CONFORM_FAIL"          | tee -a "$MASTER_LOG"
 echo "  Phase 3 PNGs moved: $PNG_COUNT"             | tee -a "$MASTER_LOG"
 if [ -f "$FAIL_LOG" ]; then
