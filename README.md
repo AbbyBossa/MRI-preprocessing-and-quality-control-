@@ -6,7 +6,7 @@ This repository contains scripts for preprocessing structural and functional MRI
 
 1. [fMRIPrep: Functional MRI Preprocessing](#1-fmriprep--mri-preprocessing)
 2. [Structural QC: Cortical & Subcortical Segmentation](#2-structural-qc-cortical--subcortical-segmentation)
-3. [Shape Analysis](#3-shape-analysis)
+3. [Shape Analysis QC ](#3-shape-analysis)
 
 --
 
@@ -52,7 +52,7 @@ This document includes links to all necessary script downloads and QC instructio
 Use the following guide to visually quality check your structural images:
  [ENIGMA Structural QC Image Guide](https://drive.google.com/file/d/1P4z42tNPRwwX3U7-L_wsPkxsatGLZaCJ/edit)
 
- ## 3. Shape Analysis
+ ## 3. Shape Analysis QC
 
 This section covers subcortical shape analysis using the ENIGMA Shape toolbox. 
 
