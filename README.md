@@ -1,4 +1,4 @@
-## Developed, Adapted, and Maintained by Abigail Bossa
+Developed, Adapted, and Maintained by Abigail Bossa
 PhD Candidate in Translational Biomedical Science  
 University of Rochester School of Medicine and Dentistry  
 
