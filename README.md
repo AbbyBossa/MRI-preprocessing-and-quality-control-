@@ -1,3 +1,9 @@
+## Developed, Adapted, and Maintained by Abigail Bossa
+PhD Candidate in Translational Biomedical Science  
+University of Rochester School of Medicine and Dentistry  
+
+This repository builds upon methods and resources from the ENIGMA Consortium and was adapted by Abigail Bossa for use in the ZVR Lab.
+
 # MRI-preprocessing-and-quality-control-
 This repository contains scripts for preprocessing structural and functional MRI data, along with quality control pipelines for structural analyses, including cortical and subcortical segmentation and shape analysis. This workflow is based on the [ENIGMA](https://enigma.ini.usc.edu/) pipelines.
 
