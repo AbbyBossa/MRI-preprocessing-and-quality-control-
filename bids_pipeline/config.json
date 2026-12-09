@@ -1,0 +1,151 @@
+{
+  "descriptions": [
+    {
+      "datatype": "anat",
+      "suffix": "T1w",
+      "criteria": {
+        "SeriesDescription": "T1w_MPR",
+        "EchoTime": 0.00222
+      },
+      "sidecar_changes": {
+        "ProtocolName": "T1w_MPR"
+      }
+    },
+    {
+      "id": "task_reward",
+      "datatype": "func",
+      "suffix": "bold",
+      "custom_entities": "task-reward",
+      "criteria": {
+        "ProtocolName": "bold_2mm_task",
+        "SeriesDescription": "bold_2mm_task",
+        "ProcedureStepDescription": "*Reward*",
+        "ImageType": [
+          "ORIG*",
+          "PRIMARY",
+          "M",
+          "ND",
+          "NORM",
+          "MOSAIC",
+          "MAGNITUDE"
+        ]
+      },
+      "sidecar_changes": {
+        "TaskName": "reward"
+      }
+    },
+    {
+      "datatype": "fmap",
+      "suffix": "epi",
+      "custom_entities": "acq-reward_dir-AP",
+      "criteria": {
+        "ProtocolName": "ep2d_bold_2mm_A>P",
+        "SeriesDescription": "ep2d_bold_2mm_A>P",
+        "ProcedureStepDescription": "*Reward*",
+        "PhaseEncodingDirection": "j-"
+      }
+    },
+    {
+      "datatype": "fmap",
+      "suffix": "epi",
+      "custom_entities": "acq-reward_dir-PA",
+      "criteria": {
+        "ProtocolName": "ep2d_bold_2mm_P>A",
+        "SeriesDescription": "ep2d_bold_2mm_P>A",
+        "ProcedureStepDescription": "*Reward*",
+        "PhaseEncodingDirection": "j"
+      }
+    },
+    {
+      "id": "task_threat",
+      "datatype": "func",
+      "suffix": "bold",
+      "custom_entities": "task-threat",
+      "criteria": {
+        "ProtocolName": "bold_2mm_task",
+        "SeriesDescription": "bold_2mm_task",
+        "ProcedureStepDescription": "*Threat*",
+        "ImageType": [
+          "ORIG*",
+          "PRIMARY",
+          "M",
+          "ND",
+          "NORM",
+          "MOSAIC",
+          "MAGNITUDE"
+        ]
+      },
+      "sidecar_changes": {
+        "TaskName": "threat"
+      }
+    },
+    {
+      "datatype": "fmap",
+      "suffix": "epi",
+      "custom_entities": "acq-threat_dir-AP",
+      "criteria": {
+        "ProtocolName": "ep2d_bold_2mm_A>P",
+        "SeriesDescription": "ep2d_bold_2mm_A>P",
+        "ProcedureStepDescription": "*Threat*",
+        "PhaseEncodingDirection": "j-"
+      }
+    },
+    {
+      "datatype": "fmap",
+      "suffix": "epi",
+      "custom_entities": "acq-threat_dir-PA",
+      "criteria": {
+        "ProtocolName": "ep2d_bold_2mm_P>A",
+        "SeriesDescription": "ep2d_bold_2mm_P>A",
+        "ProcedureStepDescription": "*Threat*",
+        "PhaseEncodingDirection": "j"
+      }
+    },
+    {
+      "id": "task_rest_reward",
+      "datatype": "func",
+      "suffix": "bold",
+      "custom_entities": "task-rest",
+      "criteria": {
+        "ProtocolName": "bold_2mm_rest",
+        "SeriesDescription": "bold_2mm_rest",
+        "ProcedureStepDescription": "*Reward*",
+        "ImageType": [
+          "ORIG*",
+          "PRIMARY",
+          "M",
+          "ND",
+          "NORM",
+          "MOSAIC",
+          "MAGNITUDE"
+        ]
+      },
+      "sidecar_changes": {
+        "TaskName": "rest"
+      }
+    },
+    {
+      "id": "task_rest_threat",
+      "datatype": "func",
+      "suffix": "bold",
+      "custom_entities": "task-rest",
+      "criteria": {
+        "ProtocolName": "bold_2mm_rest",
+        "SeriesDescription": "bold_2mm_rest",
+        "ProcedureStepDescription": "*Threat*",
+        "ImageType": [
+          "ORIG*",
+          "PRIMARY",
+          "M",
+          "ND",
+          "NORM",
+          "MOSAIC",
+          "MAGNITUDE"
+        ]
+      },
+      "sidecar_changes": {
+        "TaskName": "rest"
+      }
+    }
+  ]
+}

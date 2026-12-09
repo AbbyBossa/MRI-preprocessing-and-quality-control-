@@ -1,0 +1,344 @@
+"""
+gui/app.py — the pipeline's step-by-step screen (wizard): one step at a time, with Back / Next.
+
+  1 Setup check     2 Project     3 Processing     4 Review subjects     5 Clinical data     6 Analysis
+
+Open it with:  ./pipeline gui     (shown in your web browser; runs on THIS computer only, 127.0.0.1)
+This file only shows things and collects choices. The work is done by tested modules:
+pipeline_api.py (checks, projects, runs, progress), qc_decisions.py (include/exclude), reports.py
+(fMRIPrep report, ENIGMA images), workbook.py (clinical workbook), analysis_view.py + stats_engine.py
+(statistics), results.py (saving). Runs keep going if the browser or this screen is closed.
+"""
+
+import sys
+from pathlib import Path
+
+import pandas as pd
+import streamlit as st
+import streamlit.components.v1 as components
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import analysis_view  # noqa: E402
+import pipeline_api as api  # noqa: E402
+import qc_decisions  # noqa: E402
+import reports  # noqa: E402
+import workbook as wb  # noqa: E402
+
+STEPS = ["Setup check", "Project", "Processing", "Review subjects", "Clinical data", "Analysis"]
+TEMPLATE = api.PIPE_DIR / "resources" / "templates" / "clinical_workbook.xlsx"
+
+st.set_page_config(page_title="Neuroimaging pipeline", layout="wide")
+state = st.session_state
+qp = st.query_params
+state.setdefault("step", int(qp.get("step", 1)))
+state.setdefault("project", qp.get("project", ""))
+
+
+def go(step: int) -> None:
+    state.step = step
+    qp["step"] = str(step)
+    if state.project:
+        qp["project"] = state.project
+
+
+def nav(next_ok: bool = True, why_not: str = "") -> None:
+    """Back / Next buttons at the bottom of every step."""
+    st.divider()
+    left, _, right = st.columns([1, 4, 1])
+    if state.step > 1 and left.button("← Back", width="stretch"):
+        go(state.step - 1); st.rerun()
+    if state.step < len(STEPS):
+        if right.button("Next →", type="primary", width="stretch", disabled=not next_ok):
+            go(state.step + 1); st.rerun()
+        if not next_ok and why_not:
+            right.caption(why_not)
+
+
+# ---- sidebar: where am I ------------------------------------------------------------------------
+with st.sidebar:
+    st.markdown("### Steps")
+    for i, name in enumerate(STEPS, start=1):
+        marker = "▶" if i == state.step else ("✓" if i < state.step else "·")
+        if st.button(f"{marker}  {i}. {name}", key=f"nav{i}", width="stretch", disabled=i > state.step and not state.project):
+            go(i); st.rerun()
+    if state.project:
+        st.caption(f"Project: **{state.project}**")
+    st.caption("Runs on this computer only. Closing this window doesn't stop a run.")
+
+st.title(f"{state.step}. {STEPS[state.step - 1]}")
+
+
+# ---- 1. Setup check -------------------------------------------------------------------------------
+def step_setup() -> None:
+    st.write("Checks that everything the pipeline needs is installed and running on this computer.")
+    if st.button("Check again"):
+        st.rerun()
+    with st.spinner("Checking…"):
+        checks = api.system_checks()
+    for i, c in enumerate(checks):
+        box = st.container(border=True)
+        icon = "✅" if c.ok else ("❌" if c.required else "⚠️")
+        box.markdown(f"{icon} **{c.name}**" + (f" — {c.detail}" if c.detail else "") + ("" if c.required else "  *(optional)*"))
+        if not c.ok:
+            box.write(f"What to do: {c.fix}")
+            if c.action and box.button({"open_docker": "Open Docker Desktop", "open_matlab": "Open MATLAB",
+                                        "pull_image": "Download fMRIPrep now"}[c.action], key=f"act{i}"):
+                box.info(api.do_action(c.action))
+    missing = [c.name for c in checks if c.required and not c.ok]
+    if missing:
+        st.warning("Fix the items marked ❌, then press 'Check again'. (⚠️ items are optional or can wait.)")
+    else:
+        st.success("Everything required is ready.")
+    nav(not missing, "Fix the ❌ items first")
+
+
+# ---- 2. Project --------------------------------------------------------------------------------------
+def step_project() -> None:
+    projects = api.list_projects()
+    mode = st.radio("What would you like to do?", ["Open an existing project", "Start a new project"],
+                    index=0 if projects else 1, horizontal=True)
+    if mode.startswith("Open"):
+        if not projects:
+            st.info("No projects yet: start a new one.")
+        else:
+            pick = st.selectbox("Project", projects, index=projects.index(state.project) if state.project in projects else 0)
+            project = api.load_project(pick)
+            subjects, problems, notes = api.check_bids_folder(project.bids_dir)
+            st.write(f"BIDS folder: `{project.bids_dir}`  \nResults and logs: `{project.output_root}`")
+            for p in problems:
+                st.error(p)
+            if subjects:
+                st.write(f"{len(subjects)} subjects: " + ", ".join(f"sub-{s}" for s in subjects))
+            if st.button("Use this project", type="primary"):
+                state.project = pick; go(2); st.rerun()
+    else:
+        st.write("A project = one study: its BIDS data, its settings, and where its results go.")
+        name = st.text_input("Project name (letters, digits, _ or -)", key="new_name")
+        cols = st.columns([4, 1])
+        if cols[1].button("Choose folder…", key="pick_bids"):
+            chosen = api.choose_folder_dialog("Choose the BIDS project folder (the one with dataset_description.json)")
+            state.new_bids = chosen
+            state.bids_text = chosen
+        bids = cols[0].text_input("BIDS project folder (or drag the folder here)", value=state.get("bids_text", state.get("new_bids", "")), key="bids_text")
+        cols = st.columns([4, 1])
+        if cols[1].button("Choose file…", key="pick_lic"):
+            chosen = api.choose_file_dialog("Choose your FreeSurfer license.txt")
+            state.new_license = chosen
+            state.license_text = chosen
+        license_file = cols[0].text_input("FreeSurfer license file (license.txt)", value=state.get("license_text", state.get("new_license", "")),
+                                          key="license_text",
+                                          help="Free from https://surfer.nmr.mgh.harvard.edu/registration.html")
+        bids_path = Path(bids.strip().strip("'\"").replace("\\ ", " ")).expanduser() if bids.strip() else None
+        ready = False
+        if bids_path:
+            subjects, problems, notes = api.check_bids_folder(bids_path)
+            for p in problems:
+                st.error(p)
+            for n in notes:
+                st.warning(n)
+            if subjects and not problems:
+                st.success(f"BIDS dataset with {len(subjects)} subjects: " + ", ".join(f"sub-{s}" for s in subjects)
+                           + f"  \nResults will go to `{bids_path / 'derivatives'}` (the data itself is only read).")
+                ready = True
+        lic_path = Path(license_file.strip().strip("'\"")).expanduser() if license_file.strip() else None
+        if lic_path and not (lic_path.is_file() and lic_path.stat().st_size > 0):
+            st.error("License file not found (or empty).")
+        if st.button("Create project", type="primary", disabled=not (ready and name and lic_path and lic_path.is_file())):
+            ok, message = api.create_project(name.strip(), bids_path, lic_path)
+            (st.success if ok else st.error)(message)
+            if ok:
+                state.project = state.created_project = name.strip(); go(2); st.rerun()
+        if state.project and state.get("created_project") != state.project:
+            st.caption(f"(Project '{state.project}' is still selected from before; create the new one to use it instead.)")
+    if state.project:
+        st.info(f"Current project: **{state.project}**")
+    # In "new project" mode, Next waits until the new project exists, so a previously opened
+    # project can't be used by mistake.
+    new_mode_unfinished = mode.startswith("Start") and state.get("created_project") != state.project
+    nav(bool(state.project) and not new_mode_unfinished,
+        "Create the new project first" if new_mode_unfinished else "Open or create a project first")
+
+
+# ---- 3. Processing -----------------------------------------------------------------------------------
+def hours_text(h: float | None) -> str:
+    if h is None:
+        return "—"
+    return f"{int(h)} h {int(round((h - int(h)) * 60)):02d} min" if h >= 1 else f"{int(round(h * 60))} min"
+
+
+@st.fragment(run_every="5s")
+def progress_panel(project: api.Project) -> None:
+    pr = api.progress(project)
+    done = sum(s.fmriprep == "done" for s in pr.subjects)
+    total = len(pr.subjects)
+    st.progress(done / total if total else 0.0, text=f"fMRIPrep finished for {done} of {total} subjects")
+    if pr.running:
+        running = [s.subject for s in pr.subjects if s.fmriprep == "running"]
+        st.info(f"Running now: {', '.join('sub-' + s for s in running) or pr.summary.get('running', ['starting…'])[0]}  ·  "
+                f"{sum(s.fmriprep == 'waiting' for s in pr.subjects)} waiting  ·  "
+                f"estimated time left: **{hours_text(pr.hours_left)}** ({pr.estimate_basis})")
+        st.caption(f"Pipeline step: {pr.summary.get('progress', 'starting')}. Up to {pr.parallel} subject(s) at once. "
+                   "This page updates every 30 seconds.")
+    elif pr.record:
+        if pr.summary.get("done"):
+            st.success("The last run finished.")
+        elif pr.summary.get("failed"):
+            st.error(f"The last run stopped with an error in: {', '.join(pr.summary['failed'])}. "
+                     f"Details: {pr.record.get('log', '')}  ·  Fix the cause, then start again (finished steps are kept).")
+        else:
+            st.warning("The last run stopped before finishing. Start again to continue (finished steps are kept).")
+    rows = [{"subject": f"sub-{s.subject}", "fMRIPrep": s.fmriprep, "ENIGMA QC": s.enigma,
+             "took": hours_text(s.hours) if s.hours else ""} for s in pr.subjects]
+    st.dataframe(pd.DataFrame(rows), hide_index=True, width="stretch")
+    return pr
+
+
+def step_processing() -> None:
+    project = api.load_project(state.project)
+    subjects, _, _ = api.check_bids_folder(project.bids_dir)
+    st.markdown(f"#### Project: {project.name}")
+    st.caption(f"Data: {project.bids_dir}  ·  {len(subjects)} subjects  ·  results: {project.output_root}")
+    st.write("Runs fMRIPrep (with FreeSurfer), then the ENIGMA QC pictures and the brain-measure tables, "
+             "for every subject, one after another. It keeps going if you close this window; "
+             "keep the computer plugged in and awake.")
+    pr = progress_panel(project)
+    running = api.run_alive(api.run_record(project.name))
+    if running:
+        st.markdown("<div style='height: 0.75rem'></div>", unsafe_allow_html=True)
+        stop_col, _ = st.columns([1, 4])
+        if stop_col.button("Stop the run", type="primary"):
+            st.warning("Stopping the run…")
+            st.info(api.stop_run(project.name)); st.rerun()
+    else:
+        action_cols = st.columns([1, 1, 1])
+        redo = api.finished_but_planned(project)
+        if redo:
+            st.warning("These subjects already finished fMRIPrep, but a run would redo them (about 4–5 h each), "
+                       "because the pipeline keeps its records differently than the version that made them: "
+                       + ", ".join(f"sub-{s}" for s in redo) + ". If you did not change fMRIPrep settings since, keep them:")
+            if action_cols[0].button("Keep the finished results (recommended)"):
+                st.info(api.keep_results(project.name)); st.rerun()
+        if action_cols[1].button(f"Start processing '{project.name}' ({len(subjects)} subjects)", type="primary"):
+            ok, message = api.start_run(project.name)
+            if ok:
+                st.success("Run started. The subject table will refresh automatically and show which subjects are currently running.")
+            else:
+                st.error(message)
+            st.rerun()
+    st.caption("Finished subjects can be reviewed in the next step while the others are still running.")
+    nav(True)
+
+
+# ---- 4. Review -------------------------------------------------------------------------------------------
+def step_review() -> None:
+    project = api.load_project(state.project)
+    decisions = qc_decisions.read(project.qc_decisions)
+    finished = [s.subject for s in api.progress(project).subjects if s.fmriprep == "done"]
+    if not finished:
+        st.info("No subject has finished processing yet. Come back when the Processing step shows one as done.")
+        nav(True); return
+    reviewed = [s for s in finished if s in decisions]
+    st.write(f"Look at each subject's fMRIPrep report and ENIGMA QC pictures, then include or exclude it. "
+             f"Reviewed {len(reviewed)} of {len(finished)} finished subjects. Decisions are saved in "
+             f"`{project.qc_decisions}` and can be changed any time.")
+    state.setdefault("reviewer", "")
+    state.reviewer = st.text_input("Your name or initials (saved with each decision)", value=state.reviewer)
+    label = lambda s: f"sub-{s}  —  " + (decisions[s]["decision"].upper() if s in decisions else "not reviewed")
+    first_open = next((s for s in finished if s not in decisions), finished[0])
+    subject = st.selectbox("Subject", finished, index=finished.index(first_open), format_func=label)
+
+    left, right = st.columns([2, 1])
+    with left:
+        report = project.output_dir / f"sub-{subject}.html"
+        c = st.columns(2)
+        if c[0].button("Open fMRIPrep report in the browser"):
+            api.open_in_browser(report)
+        show_here = c[1].toggle("Show the report here (slower)", value=False)
+        if show_here:
+            components.html(reports.fmriprep_report_html(project.output_dir, subject) or "Report not found.", height=900, scrolling=True)
+        images = reports.enigma_images(project.enigma_dir, subject)
+        if not images:
+            st.warning("No ENIGMA QC pictures for this subject yet (they're made right after its fMRIPrep).")
+        for i, (group, files) in enumerate(images.items()):
+            with st.expander(f"ENIGMA QC — {group} ({len(files)})", expanded=i < 2):
+                cols = st.columns(4)
+                for j, f in enumerate(files):
+                    cols[j % 4].image(str(f), caption=f.stem, width="stretch")
+    with right:
+        st.markdown("#### Decision")
+        current = decisions.get(subject, {})
+        choice = st.radio("Include this subject in the analyses?", ["include", "exclude"],
+                          index=0 if current.get("decision", "include") == "include" else 1,
+                          format_func={"include": "Yes, include", "exclude": "No, exclude"}.get, key=f"dec_{subject}")
+        note = st.text_area("Note (e.g. what looked wrong)", value=current.get("note", ""), key=f"note_{subject}")
+        if st.button("Save decision", type="primary"):
+            qc_decisions.save(project.qc_decisions, subject, choice, state.reviewer, note)
+            st.success(f"Saved: sub-{subject} — {choice}"); st.rerun()
+        if current:
+            st.caption(f"Saved: {current['decision']} by {current['reviewer'] or '—'} on {current['date']}")
+    nav(True)
+
+
+# ---- 5. Clinical data --------------------------------------------------------------------------------
+def step_clinical() -> None:
+    project = api.load_project(state.project)
+    st.write("Your clinical workbook: one **Clinical Data** tab (one row per subject) and one **Clinical Assessments** tab.")
+    with st.expander("Where's the template, and what must it contain?", expanded=not state.get("workbook_ok")):
+        st.write(f"Template: `{TEMPLATE}` — or download a copy:")
+        st.download_button("Download the template (clinical_workbook.xlsx)", TEMPLATE.read_bytes(), "clinical_workbook.xlsx")
+        st.markdown("- **Clinical Data**: `subject_id` (BIDS number, with or without `sub-`), `age`, `sex`, `race`, "
+                    "`ethnicity`, `years_of_education`, then one column per assessment score (e.g. `HAMA`, `HAMD`) "
+                    "and any other variables (e.g. `learner`).\n"
+                    "- **Clinical Assessments**: `assessment` (named exactly like its column), `min_score`, `max_score`, "
+                    "`domain` (e.g. depression, anxiety). Severity = (score − min) / (max − min).")
+    configured = str((project.config.get("clinical") or {}).get("workbook") or "")
+    cols = st.columns([4, 1])
+    if cols[1].button("Choose file…", key="pick_wb"):
+        state.workbook_path = api.choose_file_dialog("Choose your clinical workbook (.xlsx)")
+    path_text = cols[0].text_input("Workbook file (.xlsx)", value=state.get("workbook_path", configured), key="workbook_path")
+    upload = st.file_uploader("…or upload it", type=["xlsx"])
+    source = upload if upload is not None else (Path(path_text.strip().strip("'\"")).expanduser() if path_text.strip() else None)
+    if source is None or (isinstance(source, Path) and not source.is_file()):
+        if source is not None:
+            st.error("File not found.")
+        nav(False, "Load the workbook first"); return
+    book = pd.read_excel(source, sheet_name=None, dtype=object)
+    bids_subjects, _, _ = api.check_bids_folder(project.bids_dir)
+    check = wb.check_workbook(book, bids_subjects)
+    for p in check.problems:
+        st.error(p)
+    for w in check.warnings:
+        st.warning(w)
+    state.workbook_ok = not check.problems
+    if not check.problems:
+        st.success(f"Workbook format is correct: {len(check.clinical)} subjects"
+                   + (f", {len(check.assessments)} assessments." if check.assessments is not None else "."))
+        state.workbook_book, state.workbook_name = book, getattr(source, "name", str(source))
+    nav(state.workbook_ok, "Fix the workbook problems first")
+
+
+# ---- 6. Analysis ------------------------------------------------------------------------------------------
+def step_analysis() -> None:
+    project = api.load_project(state.project)
+    if "workbook_book" not in state:
+        st.info("Load the clinical workbook in step 5 first."); nav(True); return
+    bids_subjects, _, _ = api.check_bids_folder(project.bids_dir)
+    check = wb.check_workbook(state.workbook_book, bids_subjects)
+    brain = pd.read_csv(project.brain_stats) if project.brain_stats.is_file() else None
+    if brain is None:
+        st.warning("No brain measures yet (they're made at the end of processing): clinical variables only.")
+    include_unreviewed = st.checkbox("Include subjects that haven't been reviewed yet", value=False)
+    merged = wb.merge(check, brain, qc_decisions.read(project.qc_decisions), include_unreviewed)
+    report = wb.report_lines(merged.report)
+    with st.expander(f"Who's in the analysis — {merged.report['final_n']} subjects", expanded=True):
+        for line in report:
+            (st.warning if line.startswith("Check:") else st.write)(line)
+    if merged.data.empty:
+        st.error("No subjects left (see above)."); nav(True); return
+    analysis_view.render(merged, report, project.results_dir, state.workbook_name)
+    nav(True)
+
+
+if not state.project and state.step > 2:
+    go(2)
+[step_setup, step_project, step_processing, step_review, step_clinical, step_analysis][state.step - 1]()

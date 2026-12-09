@@ -1,0 +1,93 @@
+# =============================================================================
+#  Project configuration — TEMPLATE
+#  One file per project (study/dataset): projects/<name>/config.yaml.
+#  Create one with:  ./pipeline new-project <name>   (or bash tools/setup.sh)
+#  then replace every /full/path/to/... placeholder.
+#  Run it with:      ./pipeline run -p <name>
+#  Full description of every key: docs/configuration.md
+# =============================================================================
+
+# Short name for this project: letters, digits, _ or - (same as its folder in projects/).
+project_name: "myproject"
+
+# --- Paths (full paths, starting with /) ---------------------------------------
+# BIDS dataset root. Everything in it is READ-ONLY except the derivatives/
+# folder, where this pipeline writes its outputs and work files.
+bids_dir: "/full/path/to/bids_project"
+
+# Where ALL of this project's results go: fmriprep/, work/fmriprep/ (temporary, 10-50 GB
+# per subject), enigma_qc/ and logs/. Empty = <bids_dir>/derivatives (recommended).
+output_root: ""
+
+# FreeSurfer license (free: https://surfer.nmr.mgh.harvard.edu/registration.html).
+freesurfer_license: "/full/path/to/license.txt"
+
+# --- Subjects ----------------------------------------------------------------
+# Subjects are found automatically from sub-* folders in bids_dir.
+# IDs are written WITHOUT the "sub-" prefix, e.g. ["13", "25"].
+subjects:
+  include: []        # empty = every subject found
+  exclude: []        # removed after include is applied
+
+# Used by the `test` target: try changes on these before the full dataset.
+test_subjects: ["01"]      # replace with one of your subject IDs
+
+# --- fMRIPrep ----------------------------------------------------------------
+fmriprep:
+  # Pinned so results are reproducible; "latest" is refused at startup.
+  version: "25.1.1"
+
+  # docker (local computer) or apptainer (HPC cluster; untested so far).
+  container_engine: "docker"
+
+  # Docker only. fMRIPrep images are built for Intel/AMD (amd64); on Apple
+  # Silicon Macs this runs under emulation, which works but is slower.
+  docker_platform: "linux/amd64"
+
+  # Apptainer only: path to the fMRIPrep .sif image on the cluster.
+  apptainer_image: ""
+
+  # --- Scientific settings: carried over unchanged from the original pipeline. ---
+  # Changing these changes the results; discuss before editing.
+  # Several spaces can be listed separated by spaces, e.g. "fsaverage MNI152NLin2009cAsym".
+  output_spaces: "fsaverage"
+  # --anat-only: only anatomical (T1w) processing; functional (BOLD) data is NOT preprocessed.
+  # --ignore slicetiming: skip slice-timing correction.
+  extra_args: "--ignore slicetiming --anat-only"
+
+  # --- Resources per subject (also passed to fMRIPrep itself) ---
+  # auto = decided from what Docker Desktop may use (Settings > Resources): at least 8 GB
+  # per subject, as many subjects side by side as fit, CPUs shared equally. The choice is
+  # printed at every start ("[resources] ..."). Or set numbers, e.g. threads: 8, mem_mb: 16000
+  # (the original pipeline's values; one subject at a time on most computers).
+  threads: auto
+  mem_mb: auto
+  runtime: 720       # minutes; used as a wall-time limit on the cluster
+
+# --- ENIGMA structural QC (added in v2_fmriprep_qc) --------------------------
+# Makes ENIGMA QC images and webpages from the FreeSurfer output fMRIPrep produced.
+# Full description: docs/stages/enigma-qc.md
+enigma_qc:
+  # Turn ENIGMA QC on (true) or off (false). Needs MATLAB; nothing else to install.
+  enabled: true
+
+  # Optional. Empty = use the ENIGMA scripts bundled with the pipeline
+  # (required_tools/enigma_qc/). Only list folders here to use other copies;
+  # they're searched in the order listed and never changed.
+  scripts_dirs: []
+
+# --- Brain measures (added in v2c_fmriprep_qc_easyrun) --------------------------
+# FreeSurfer volumes (incl. ICV) and cortical measures for every subject, as tables in
+# <output_root>/brain_stats/ (same tables as asegstats2table / aparcstats2table).
+# Full description: docs/stages/brain-stats.md
+brain_stats:
+  enabled: true
+  # Cortical atlas(es): aparc (Desikan-Killiany, as ENIGMA uses), aparc.DKTatlas, aparc.a2009s.
+  parcellations: [aparc]
+
+# --- Clinical statistics (added in v2c_fmriprep_qc_easyrun) ----------------------
+# The clinical workbook (template: resources/templates/clinical_workbook.xlsx), opened by
+# ./pipeline gui. Optional: empty = upload it in the screen instead. Read-only, never changed.
+# Full description: docs/stages/clinical-stats.md
+clinical:
+  workbook: ""

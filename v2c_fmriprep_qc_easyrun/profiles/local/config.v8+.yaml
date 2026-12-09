@@ -1,0 +1,20 @@
+# Local (single computer) profile.   Usage: snakemake --profile profiles/local
+# config/config.yaml is loaded by the Snakefile itself, so --configfile is not needed.
+
+# Total CPUs Snakemake may hand out at once. Each fMRIPrep job asks for
+# fmriprep.threads (8 by default), so 8 cores = one subject at a time.
+cores: 8
+
+# Total memory Snakemake may hand out at once (MB). Keep at or below
+# Docker Desktop's memory limit (Settings > Resources).
+resources:
+  mem_mb: 16000
+
+# Show each shell command before it runs.
+printshellcmds: true
+
+# If a run was interrupted, redo the unfinished job instead of stopping with an error.
+rerun-incomplete: true
+
+# If a job fails, print its log file to the screen.
+show-failed-logs: true

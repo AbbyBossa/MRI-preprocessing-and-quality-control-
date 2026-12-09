@@ -1,0 +1,359 @@
+#!/usr/bin/env bash
+# ============================================================================
+# ./pipeline — the one command for running this pipeline (people and Claude Code alike).
+# Run it from the pipeline folder. No `conda activate` needed: it finds conda, Snakemake,
+# Docker and MATLAB itself (tools/pipeline_env.sh).
+#
+#   ./pipeline doctor                    check that conda, Snakemake, Docker and MATLAB are found
+#   ./pipeline projects                  list projects (projects/<name>/config.yaml)
+#   ./pipeline new-project NAME          create projects/NAME/config.yaml from the template
+#   ./pipeline dryrun [target]           show what would run; runs nothing (seconds)
+#   ./pipeline run    [target]           start a run in the background and return; it keeps going
+#                                        if you close the window (and keeps the Mac awake)
+#   ./pipeline status                    is my run still going? progress, current step, errors
+#   ./pipeline stop                      stop the run cleanly (Snakemake and its fMRIPrep containers)
+#   ./pipeline unlock                    clear a leftover lock (refuses while a run is going)
+#   ./pipeline gui                       open the step-by-step screen in your browser (setup check,
+#                                        projects, processing, review, clinical data, analysis)
+#                                        (this computer only; Ctrl+C in this window closes it)
+#   ./pipeline keep-results              after upgrading from v2b: keep finished fMRIPrep results
+#                                        instead of redoing them (asks first)
+#
+# Options:
+#   -p NAME                              which project (not needed when there is only one)
+#   --subjects 13 25                     only these subjects (IDs without "sub-")
+#   --force                              use an output folder another pipeline copy/project wrote to
+#   -- <Snakemake options>               passed on unchanged, e.g.  -- --forcerun fmriprep
+# Targets: all (default), test, enigma_qc, clean_work_all (see docs/running.md).
+# ============================================================================
+
+PIPE_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"   # real path (no links)
+cd "$PIPE_DIR" || exit 1
+. "$PIPE_DIR/tools/pipeline_env.sh"
+
+die()  { printf 'ERROR: %s\n' "$*" >&2; exit 1; }
+info() { printf '==> %s\n' "$*"; }
+
+VERSION="$(sed -n 's/^Version: *//p' BUILD_INFO.txt 2>/dev/null)"
+[ -n "$VERSION" ] || VERSION="$(git -C "$PIPE_DIR" describe --tags --always --dirty 2>/dev/null || echo unknown)"
+
+# ---- arguments -------------------------------------------------------------------
+CMD="${1:-help}"; shift 2>/dev/null
+TARGETS=(); SUBJECTS=(); EXTRA=(); PROJECT=""; FORCE=0; YES=0
+while [ $# -gt 0 ]; do
+    case "$1" in
+        -p|--project) PROJECT="$2"; shift 2 ;;
+        --force) FORCE=1; shift ;;
+        --yes) YES=1; shift ;;
+        --subjects) shift; while [ $# -gt 0 ] && [ "${1#-}" = "$1" ]; do SUBJECTS+=("${1#sub-}"); shift; done ;;
+        --) shift; EXTRA=("$@"); break ;;
+        -*) die "unknown option '$1'. See: ./pipeline help" ;;
+        *) TARGETS+=("$1"); shift ;;
+    esac
+done
+
+# ---- projects ----------------------------------------------------------------------
+list_projects() { ls -1 projects 2>/dev/null | while read -r d; do [ -f "projects/$d/config.yaml" ] && echo "$d"; done; }
+
+cfg_value() {  # cfg_value <dotted.key>: a setting from the project's config ("" if not set)
+    "$ENV_PY" - "$CONFIG" "$1" <<'PY'
+import sys, yaml
+value = yaml.safe_load(open(sys.argv[1])) or {}
+for key in sys.argv[2].split("."):
+    value = value.get(key) if isinstance(value, dict) else None
+print("" if value is None or isinstance(value, dict) else value)
+PY
+}
+
+# Which project: -p NAME, or the only one there is. Never guesses between several.
+need_project() {
+    if [ -z "$PROJECT" ]; then
+        local all count; all="$(list_projects)"; count="$(printf '%s' "$all" | grep -c .)"
+        [ "$count" -eq 0 ] && die "no projects yet. Create one with: ./pipeline new-project <name>   (or: bash tools/setup.sh)"
+        [ "$count" -gt 1 ] && die "which project? Add -p NAME. Projects: $(echo $all)"
+        PROJECT="$all"; info "project: $PROJECT (the only one)"
+    fi
+    CONFIG="projects/$PROJECT/config.yaml"
+    [ -f "$CONFIG" ] || die "no project '$PROJECT' ($CONFIG not found). Projects: $(echo $(list_projects)). New one: ./pipeline new-project $PROJECT"
+    local name; name="$(cfg_value project_name)"
+    [ "$name" = "$PROJECT" ] || die "$CONFIG says project_name: \"$name\", but its folder is projects/$PROJECT. Make them the same."
+    OUTPUT_ROOT="$(cfg_value output_root)"
+    [ -n "$OUTPUT_ROOT" ] || OUTPUT_ROOT="$(cfg_value bids_dir)/derivatives"
+    RUNDIR="$PIPE_DIR/runs/$PROJECT"; RUNREC="$RUNDIR/current.run"
+}
+
+# One output folder belongs to one pipeline folder + project, so two copies of the pipeline
+# (or two projects) can't mix results. --force allows it on purpose.
+guard_owner() {
+    local own="$OUTPUT_ROOT/.pipeline_owner"
+    if [ -f "$own" ] && ! { grep -qx "pipeline_dir=$PIPE_DIR" "$own" && grep -qx "project=$PROJECT" "$own"; }; then
+        [ "$FORCE" -eq 1 ] || die "$OUTPUT_ROOT already holds results from another pipeline folder or project:
+$(sed 's/^/    /' "$own")
+Use a different output_root in $CONFIG, or run from that pipeline folder. To share it on purpose, add --force."
+    fi
+    mkdir -p "$OUTPUT_ROOT" || die "cannot create $OUTPUT_ROOT"
+    printf 'pipeline_dir=%s\nproject=%s\nversion=%s\nlast_run=%s\n' "$PIPE_DIR" "$PROJECT" "$VERSION" "$(date '+%Y-%m-%d %H:%M')" > "$own"
+}
+
+# Snakemake arguments: targets come first, because --configfile and --config both take every
+# word after them (a target written after them would be read as a config file / setting).
+snakemake_args() {
+    ARGS=(--profile profiles/local)
+    [ ${#TARGETS[@]} -gt 0 ] && ARGS+=("${TARGETS[@]}")
+    ARGS+=(--configfile "$CONFIG")
+    if [ ${#SUBJECTS[@]} -gt 0 ]; then
+        local list="" s
+        for s in "${SUBJECTS[@]}"; do list="$list${list:+,}\"$s\""; done
+        ARGS+=(--config "subjects={\"include\":[$list]}")
+    fi
+    [ ${#EXTRA[@]} -gt 0 ] && ARGS+=("${EXTRA[@]}")
+}
+
+# ---- guards ------------------------------------------------------------------------
+# A frozen release inside the development repo (completed/<version>/) must never be run:
+# a run would write logs and Snakemake records into the frozen folder.
+guard_frozen() {
+    if [ "$(basename "$(dirname "$PIPE_DIR")")" = "completed" ] \
+       && [ -f "$(dirname "$(dirname "$PIPE_DIR")")/tools/build_completed.sh" ]; then
+        die "this is a frozen release ($PIPE_DIR). Releases in completed/ are never run or changed.
+Run from the main pipeline folder instead, or copy this folder somewhere else to use it as is."
+    fi
+}
+
+need_tools() {
+    pipeline_doctor >/dev/null 2>&1 && return 0
+    pipeline_doctor
+    die "fix the FAIL items above first (details: docs/troubleshooting.md)"
+}
+
+# Process IDs of Snakemake runs whose working folder is this pipeline folder.
+snakemakes_here() {
+    local p
+    for p in $(pgrep -f '^([^ ]+ )?[^ ]*bin/snakemake( |$)' 2>/dev/null); do
+        [ "$p" = "$$" ] && continue
+        lsof -a -p "$p" -d cwd -Fn 2>/dev/null | grep -qx "n$PIPE_DIR" && echo "$p"
+    done
+}
+
+recorded() { grep "^$1=" "$RUNREC" 2>/dev/null | head -1 | cut -d= -f2-; }
+
+# PID of the run started by ./pipeline, if it is still alive.
+live_pid() {
+    local pid; pid="$(recorded pid)"
+    [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null && { echo "$pid"; return 0; }
+    return 1
+}
+
+# A lock is left behind when a run is killed (sleep, crash, closed laptop). Clear it only after
+# checking that no Snakemake is running in this folder.
+clear_leftover_lock() {
+    ls .snakemake/locks/* >/dev/null 2>&1 || return 0
+    local alive; alive="$(snakemakes_here | tr '\n' ' ')"
+    [ -n "$alive" ] && die "a run is already going in this folder (process $alive). Check it with: ./pipeline status"
+    info "The last run was stopped abruptly and left a lock; nothing is running now, so clearing it."
+    "$SNAKEMAKE" --profile profiles/local --configfile "$CONFIG" --unlock >/dev/null 2>&1 \
+        || die "could not clear the lock. Try: ./pipeline unlock -p $PROJECT"
+}
+
+# ---- commands ----------------------------------------------------------------------
+cmd_dryrun() {
+    # Planning needs only Snakemake (not Docker running or MATLAB).
+    [ -n "$SNAKEMAKE" ] && [ -x "$SNAKEMAKE" ] || { pipeline_doctor; die "Snakemake not found (see above)"; }
+    need_project; snakemake_args
+    "$SNAKEMAKE" "${ARGS[@]}" -n --nolock
+}
+
+cmd_run() {
+    guard_frozen; need_tools; need_project
+    local pid alive
+    pid="$(live_pid)" && die "a run is already going (process $pid, started $(recorded started)). Check it with: ./pipeline status"
+    alive="$(snakemakes_here | tr '\n' ' ')"
+    [ -n "$alive" ] && die "a Snakemake run started outside ./pipeline is going in this folder (process $alive). Let it finish first."
+    clear_leftover_lock
+    guard_owner
+    snakemake_args
+    # Total CPUs/memory Snakemake may hand out (tools/resources.py; same calculation as the
+    # workflow's per-subject "auto"), so only as many subjects run side by side as fit in Docker.
+    local plan
+    plan="$("$ENV_PY" tools/resources.py --threads "$(cfg_value fmriprep.threads)" --mem-mb "$(cfg_value fmriprep.mem_mb)")" \
+        || die "could not work out CPUs/memory (fmriprep.threads / fmriprep.mem_mb in $CONFIG must be a number or auto)"
+    eval "$plan"
+    ARGS+=(--cores "$RES_CORES" --resources "mem_mb=$RES_BUDGET_MB" "matlab=1")
+    info "resources: $RES_SUMMARY"
+    mkdir -p "$RUNDIR"
+    local stamp log keepawake=()
+    stamp="$(date +%Y%m%d_%H%M%S)"; log="$RUNDIR/${stamp}_run.log"
+    [ "$(uname)" = Darwin ] && keepawake=(caffeinate -i)
+    info "version $VERSION | project $PROJECT | targets: ${TARGETS[*]:-all}${SUBJECTS[*]:+ | subjects: ${SUBJECTS[*]}}"
+    info "results and logs: $OUTPUT_ROOT"
+    # Start detached: its own process group (setsid) + nohup, so it survives closing this window
+    # and Claude Code's command time limit. caffeinate keeps the Mac awake until it ends.
+    # (setsid fails if the process already leads its own group, e.g. started from a shell with job
+    # control; it is then already detached enough, so that error is ignored.)
+    nohup "$ENV_PY" -c 'import os, sys
+try: os.setsid()
+except PermissionError: pass
+os.execvp(sys.argv[1], sys.argv[1:])' \
+        ${keepawake[@]+"${keepawake[@]}"} "$SNAKEMAKE" "${ARGS[@]}" > "$log" 2>&1 < /dev/null &
+    pid=$!
+    printf 'pid=%s\nproject=%s\nversion=%s\npipeline_dir=%s\ntargets=%s\nsubjects=%s\nstarted=%s\nlog=%s\n' \
+        "$pid" "$PROJECT" "$VERSION" "$PIPE_DIR" "${TARGETS[*]:-all}" "${SUBJECTS[*]:-all}" "$(date '+%Y-%m-%d %H:%M')" "$log" > "$RUNREC"
+    ln -sf "$log" "$RUNDIR/latest.log"
+    sleep 3
+    if ! kill -0 "$pid" 2>/dev/null; then
+        if grep -q 'steps (100%) done' "$log"; then
+            info "Finished already (it took only a few seconds). Details: ./pipeline status -p $PROJECT"; return 0
+        fi
+        if grep -q 'Nothing to be done' "$log"; then
+            info "Nothing left to do: everything requested is already finished."; return 0
+        fi
+        if grep -q 'This was a dry-run' "$log"; then
+            info "Dry run finished; nothing was run (output: $log)."; return 0
+        fi
+        tail -25 "$log"; die "the run stopped right away (full log: $log)"
+    fi
+    info "Started (process $pid). It keeps going if you close this window."
+    info "Is it still going?  ./pipeline status -p $PROJECT        Live log:  tail -f \"$log\""
+}
+
+status_one() {  # status of one project's latest ./pipeline run
+    local pid log elapsed
+    log="$(recorded log)"
+    echo "──── project $PROJECT: $(recorded targets) (subjects: $(recorded subjects)), started $(recorded started), version $(recorded version)"
+    if pid="$(live_pid)"; then
+        elapsed="$(ps -o etime= -p "$pid" | tr -d ' ')"
+        echo "state:    RUNNING (process $pid, running for $elapsed)"
+        "$ENV_PY" tools/run_status.py "$log" | grep -v '^result:'
+        [ -n "$DOCKER" ] && "$DOCKER" ps --filter "label=pipeline.workdir=$PIPE_DIR" \
+            --format 'docker:   {{.Names}} up {{.RunningFor}}' 2>/dev/null
+        echo "live log: tail -f \"$log\""
+    elif grep -qE 'Nothing to be done|steps \(100%\) done' "$log" 2>/dev/null; then
+        echo "state:    FINISHED OK"
+        "$ENV_PY" tools/run_status.py "$log" | grep '^progress:'
+    else
+        echo "state:    STOPPED or FAILED (not running now)"
+        "$ENV_PY" tools/run_status.py "$log" | grep -v '^result:'
+        grep -E '^Error in rule|^    log: ' "$log" 2>/dev/null | tail -6 | sed 's/^/          /'
+        echo "next:     read the log named above, fix the cause, then ./pipeline run -p $PROJECT (finished steps are kept)"
+    fi
+    echo "log:      $log"
+}
+
+cmd_status() {
+    local projects p alive shown=0
+    if [ -n "$PROJECT" ]; then projects="$PROJECT"; else projects="$(ls runs 2>/dev/null)"; fi
+    for p in $projects; do
+        PROJECT="$p"; RUNDIR="$PIPE_DIR/runs/$p"; RUNREC="$RUNDIR/current.run"
+        [ -f "$RUNREC" ] || continue
+        status_one; shown=1
+    done
+    alive="$(snakemakes_here | tr '\n' ' ')"
+    if [ -n "$alive" ] && ! live_pid >/dev/null; then
+        echo "──── also RUNNING in this folder, started without ./pipeline (process $alive)"
+        local log; log="$(ls -t .snakemake/log/*.log 2>/dev/null | head -1)"
+        [ -n "$log" ] && "$ENV_PY" tools/run_status.py "$log" | grep -v '^result:'
+        shown=1
+    fi
+    [ "$shown" -eq 1 ] || echo "No runs started with ./pipeline yet, and nothing is running. Start one with: ./pipeline run -p <project>"
+}
+
+cmd_stop() {
+    need_project
+    local pid; pid="$(live_pid)" || die "project $PROJECT has no run going. (Check: ./pipeline status)"
+    info "Stopping the run of $PROJECT (process $pid); running jobs are stopped and cleaned up..."
+    kill -TERM -- "-$pid" 2>/dev/null || kill -TERM "$pid"
+    for _ in 1 2 3 4 5 6 7 8 9 10; do kill -0 "$pid" 2>/dev/null || break; sleep 3; done
+    kill -0 "$pid" 2>/dev/null && kill -KILL -- "-$pid" 2>/dev/null
+    # fMRIPrep containers started by this pipeline folder carry this label (fmriprep_general_v2.sh).
+    if [ -n "$DOCKER" ]; then
+        local ids; ids="$("$DOCKER" ps -q --filter "label=pipeline.workdir=$PIPE_DIR")"
+        [ -n "$ids" ] && "$DOCKER" stop $ids >/dev/null && info "Stopped fMRIPrep container(s)."
+    fi
+    info "Stopped. Start again later with ./pipeline run -p $PROJECT: finished steps are kept, unfinished ones restart."
+}
+
+cmd_unlock() {
+    need_project
+    local alive; alive="$(snakemakes_here | tr '\n' ' ')"
+    [ -n "$alive" ] && die "a run is going in this folder (process $alive): its lock is not leftover. Stop it first: ./pipeline stop"
+    "$SNAKEMAKE" --profile profiles/local --configfile "$CONFIG" --unlock && info "Lock cleared."
+}
+
+# After an upgrade (e.g. from v2b, where logs lived in the pipeline folder), Snakemake sees
+# changed bookkeeping parameters for finished fMRIPrep subjects and would redo them (hours each).
+# --cleanup-metadata makes it forget its records for those results; the result files are untouched.
+cmd_keep_results() {
+    need_project
+    local outdir reports=() f answer
+    outdir="$(cfg_value output_dir)"; [ -n "$outdir" ] || outdir="$OUTPUT_ROOT/fmriprep"
+    for f in "$outdir"/sub-*.html; do [ -f "$f" ] && reports+=("$f"); done
+    [ ${#reports[@]} -gt 0 ] || { info "No finished fMRIPrep subjects in $outdir; nothing to do."; return 0; }
+    echo "Finished fMRIPrep subjects found in $outdir:"
+    for f in "${reports[@]}"; do echo "    $(basename "$f" .html)"; done
+    echo "This tells Snakemake to keep these results as they are, instead of redoing them because"
+    echo "of bookkeeping changes in a new pipeline version (e.g. where logs are kept)."
+    echo "Only do this if you did NOT change fMRIPrep settings (version, output_spaces, extra_args)"
+    echo "since they ran. No result files are changed."
+    if [ "$YES" -ne 1 ]; then
+        printf 'Keep these results? [y/N] '; read -r answer
+        case "$answer" in y|Y|yes|YES) ;; *) info "Nothing changed."; return 0 ;; esac
+    fi
+    "$SNAKEMAKE" --profile profiles/local --configfile "$CONFIG" --cleanup-metadata "${reports[@]}" >/dev/null \
+        || die "Snakemake could not update its records (see above)."
+    info "Done. Check with: ./pipeline dryrun -p $PROJECT   (these subjects should no longer show fmriprep jobs)"
+}
+
+# The step-by-step screen (gui/app.py): setup check, projects, processing, review, clinical data,
+# analysis. Its own pinned environment in .envs/ (made on first use); runs on 127.0.0.1 only, so
+# nothing leaves this computer. It chooses the project itself, so no -p is needed.
+cmd_gui() {
+    local env="$PIPE_DIR/.envs/clinical_gui"
+    if [ ! -x "$env/bin/streamlit" ]; then
+        [ -n "$CONDA_BASE" ] || die "conda not found. Run the setup first:  bash tools/setup.sh"
+        info "First time: creating the screen's software environment (a few minutes, about 1 GB; only once)..."
+        "$CONDA_BASE/bin/conda" env create -q -p "$env" -f workflow/envs/clinical_gui.yaml \
+            || die "could not create the screen's environment (see above). Check the internet connection and try again."
+    fi
+    info "Opening the pipeline screen in your browser: http://127.0.0.1:8501"
+    info "Keep this window open while you use it; to close the screen press Ctrl+C here."
+    info "(Runs started from the screen keep going after you close it.)"
+    # headless: no first-run "enter your email" question (it would make the screen hang); the
+    # browser is opened here instead, as soon as the screen answers.
+    ( for _ in $(seq 1 60); do
+          curl -s http://127.0.0.1:8501/_stcore/health 2>/dev/null | grep -q ok && break; sleep 1
+      done
+      if [ "$(uname)" = Darwin ]; then open http://127.0.0.1:8501; else xdg-open http://127.0.0.1:8501 >/dev/null 2>&1; fi
+    ) &
+    exec "$env/bin/streamlit" run gui/app.py --server.address 127.0.0.1 --server.headless true \
+        --browser.gatherUsageStats false
+}
+
+cmd_new_project() {
+    local name="${TARGETS[0]:-}"
+    [ -n "$name" ] || die "give the new project a name: ./pipeline new-project NAME"
+    printf '%s' "$name" | grep -qE '^[A-Za-z0-9_-]+$' || die "project names may only contain letters, digits, _ and - (got '$name')"
+    [ -e "projects/$name" ] && die "projects/$name already exists"
+    [ -f resources/templates/config.yaml ] || die "the template resources/templates/config.yaml is missing from this pipeline folder"
+    mkdir -p "projects/$name"
+    sed "s/^project_name: .*/project_name: \"$name\"/" resources/templates/config.yaml > "projects/$name/config.yaml" \
+        || { rm -rf "projects/$name"; die "could not create projects/$name/config.yaml"; }
+    info "Created projects/$name/config.yaml. Next:"
+    info "  1. Open it and replace each /full/path/to/... (bids_dir, freesurfer_license) and test_subjects"
+    info "     (or let setup fill it in: python tools/fill_config.py --project $name)"
+    info "  2. ./pipeline dryrun -p $name"
+}
+
+case "$CMD" in
+    doctor)      pipeline_doctor ;;
+    projects)    list_projects ;;
+    new-project) cmd_new_project ;;
+    dryrun)      cmd_dryrun ;;
+    run)         cmd_run ;;
+    status)      cmd_status ;;
+    stop)        cmd_stop ;;
+    unlock)      cmd_unlock ;;
+    keep-results) cmd_keep_results ;;
+    gui)          cmd_gui ;;
+    help|-h|--help) sed -n '3,25p' "$0" | sed 's/^# \{0,1\}//' ;;
+    *) die "unknown command '$CMD'. See: ./pipeline help" ;;
+esac
