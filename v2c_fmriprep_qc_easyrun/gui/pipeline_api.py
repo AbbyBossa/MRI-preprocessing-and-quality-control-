@@ -85,8 +85,10 @@ def system_checks() -> list[Check]:
     checks.append(Check("Snakemake (the pipeline's engine)", bool(snakemake) and Path(snakemake).is_file(),
                         snakemake, "Run the setup once in Terminal:  bash tools/setup.sh"))
 
-    conda = Path(str(paths.get("CONDA_BASE", ""))) / "bin" / "conda"
-    conda_ok = conda.is_file()
+    conda_text = str(paths.get("CONDA_BASE", "")).strip()
+    conda_base = Path(conda_text) if conda_text else None
+    conda = Path(conda_text) / "bin" / "conda" if conda_text else None
+    conda_ok = bool(conda and conda.is_file())
     bids_env_candidates = []
     if paths.get("CONDA_BASE"):
         bids_env_candidates.append(Path(paths["CONDA_BASE"]) / "envs" / "dcm2bids")
@@ -430,18 +432,22 @@ def conversion_requirements(project: Project) -> list[Check]:
     config = project.config.get("bids_conversion") or {}
     checks = []
 
-    mapping = Path(str(config.get("mapping_config", ""))).expanduser()
+    mapping_text = str(config.get("mapping_config", "")).strip()
+    mapping = Path(mapping_text).expanduser() if mapping_text else None
     checks.append(Check("BIDS sequence mapping", bool(mapping and mapping.is_file()), str(mapping) if mapping else "",
                         "Set bids_conversion.mapping_config to the sequence mapping JSON.", required=True))
 
     for label, key in (("Moon source", "moon_source"), ("Flower source", "flower_source")):
-        source = Path(str(config.get(key, ""))).expanduser()
+        source_text = str(config.get(key, "")).strip()
+        source = Path(source_text).expanduser() if source_text else None
         checks.append(Check(label, bool(source and source.is_dir()), str(source) if source else "",
                             f"Set bids_conversion.{key} to an existing raw DICOM folder.", required=True))
 
     paths = env_paths()
-    conda_base = Path(str(paths.get("CONDA_BASE", "")))
-    candidates = [conda_base / "envs" / "dcm2bids", Path.home() / ".conda" / "envs" / "dcm2bids"] if conda_base else [Path.home() / ".conda" / "envs" / "dcm2bids"]
+    conda_text = str(paths.get("CONDA_BASE", "")).strip()
+    conda_base = Path(conda_text) if conda_text else None
+    candidates = ([conda_base / "envs" / "dcm2bids", Path.home() / ".conda" / "envs" / "dcm2bids"]
+                  if conda_base else [Path.home() / ".conda" / "envs" / "dcm2bids"])
     env = next((p for p in candidates if (p / "bin" / "dcm2bids").is_file()), None)
     dcm = env / "bin" / "dcm2bids" if env else None
     niix = env / "bin" / "dcm2niix" if env else None
