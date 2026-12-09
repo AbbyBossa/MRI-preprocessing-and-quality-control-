@@ -109,6 +109,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--sessions", nargs="*", choices=["Moon", "Flower"], default=["Moon", "Flower"])
     parser.add_argument("--workers", type=int, default=1)
     parser.add_argument("--timeout", type=int, default=3600)
+    parser.add_argument("--dcm2bids", default="")
     parser.add_argument("--dry-run", action="store_true")
     parser.add_argument("--report", type=Path)
     parser.add_argument("--legacy-fieldmap-script", type=Path,

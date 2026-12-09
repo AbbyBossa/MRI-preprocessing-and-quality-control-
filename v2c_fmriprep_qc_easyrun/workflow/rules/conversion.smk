@@ -36,6 +36,9 @@ rule bids_conversion:
           --moon-source {params.moon_source:q}
           --flower-source {params.flower_source:q}
           --sessions Moon Flower
+          --workers {params.workers}
+          --timeout {params.timeout}
+          --report {params.report:q}
         )
         if [ -n "{params.moon_subjects}" ]; then
           read -r -a moon_subjects <<< "{params.moon_subjects}"
