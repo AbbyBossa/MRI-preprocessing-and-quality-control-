@@ -10,12 +10,13 @@
 # What it does (each step is skipped if already done, so it's safe to run again):
 #   1. conda      — installs Miniforge (free conda, no admin password) if no conda is found
 #   2. Snakemake  — creates the "snakemake" environment from workflow/envs/snakemake.yaml
-#   3. Docker     — starts Docker Desktop, or downloads and opens its installer (Mac)
-#   4. fMRIPrep   — downloads the fMRIPrep container version set in the project config
-#   5. MATLAB     — checks it is installed (needed for ENIGMA QC; install it yourself)
-#   6. Settings   — asks for your BIDS folder and FreeSurfer license and fills in
+#   3. DICOM → BIDS — creates the dcm2bids/dcm2niix Conda environment
+#   4. Docker     — starts Docker Desktop, or downloads and opens its installer (Mac)
+#   5. fMRIPrep   — downloads the fMRIPrep container version set in the project config
+#   6. MATLAB     — checks it is installed (needed for ENIGMA QC; install it yourself)
+#   7. Settings   — asks for your BIDS folder and FreeSurfer license and fills in
 #                   projects/<name>/config.yaml (tools/fill_config.py)
-#   7. Check      — runs tools/check_requirements.py and says what, if anything, is left
+#   8. Check      — runs tools/check_requirements.py and says what, if anything, is left
 #
 # Inputs:  your answers; workflow/envs/snakemake.yaml; projects/<name>/config.yaml
 # Outputs: installed software (Miniforge in ~/miniforge3, the conda environment, the
@@ -66,7 +67,7 @@ OS="$(uname -s)"      # Darwin (Mac) or Linux
 ARCH="$(uname -m)"    # arm64 (Apple Silicon), x86_64 (Intel/AMD)
 
 # --- 1. conda ------------------------------------------------------------------
-say "1/7  conda (installs and manages Python software)"
+say "1/8  conda (installs and manages Python software)"
 CONDA=""
 for candidate in "$(command -v conda 2>/dev/null || true)" \
                  "$MINIFORGE_DIR/bin/conda" "$HOME/miniconda3/bin/conda" "$HOME/anaconda3/bin/conda" \
@@ -113,7 +114,7 @@ else
 fi
 
 # --- 2. Snakemake environment ---------------------------------------------------
-say "2/7  Snakemake environment \"$ENV_NAME\""
+say "2/8  Snakemake environment \"$ENV_NAME\""
 ENV_PY=""
 if [[ -n "$CONDA" ]]; then
     ENV_PREFIX="$("$CONDA" env list | awk -v n="$ENV_NAME" '$1 == n {print $NF}')"
@@ -153,8 +154,37 @@ for k in sys.argv[1].split('.'): c = (c or {}).get(k, '') if isinstance(c, dict)
 print(c if c is not None else '')" "$1"
 }
 
-# --- 3. Docker --------------------------------------------------------------------
-say "3/7  Docker Desktop (runs fMRIPrep)"
+# --- 3. DICOM to BIDS -------------------------------------------------------------
+say "3/8  DICOM to BIDS (dcm2bids and dcm2niix)"
+BIDS_ENV_NAME="dcm2bids"
+BIDS_ENV_FILE="$REPO/../bids_pipeline/environment.yaml"
+BIDS_ENV_PREFIX=""
+if [[ -n "$CONDA" ]]; then
+    BIDS_ENV_PREFIX="$("$CONDA" env list | awk -v n="$BIDS_ENV_NAME" '$1 == n {print $NF}')"
+    if [[ -n "$BIDS_ENV_PREFIX" && -x "$BIDS_ENV_PREFIX/bin/dcm2bids" && -x "$BIDS_ENV_PREFIX/bin/dcm2niix" ]]; then
+        ok "dcm2bids and dcm2niix found ($BIDS_ENV_PREFIX)"
+    elif [[ ! -f "$BIDS_ENV_FILE" ]]; then
+        todo "DICOM conversion environment file missing: $BIDS_ENV_FILE"
+    elif [[ $DRY_RUN -eq 1 ]]; then
+        info "(dry run) would create or update the \"$BIDS_ENV_NAME\" environment from $BIDS_ENV_FILE"
+    elif confirm "Create or update the \"$BIDS_ENV_NAME\" environment (dcm2bids and dcm2niix; a few minutes)?"; then
+        if [[ -n "$BIDS_ENV_PREFIX" ]]; then
+            "$CONDA" env update -n "$BIDS_ENV_NAME" -f "$BIDS_ENV_FILE"
+            ok "Updated ($BIDS_ENV_PREFIX)"
+        else
+            "$CONDA" env create -n "$BIDS_ENV_NAME" -f "$BIDS_ENV_FILE"
+            BIDS_ENV_PREFIX="$("$CONDA" env list | awk -v n="$BIDS_ENV_NAME" '$1 == n {print $NF}')"
+            ok "Created ($BIDS_ENV_PREFIX)"
+        fi
+    else
+        todo "Create it: conda env create -n dcm2bids -f $BIDS_ENV_FILE"
+    fi
+else
+    todo "DICOM conversion: needs conda first (step 1)."
+fi
+
+# --- 4. Docker --------------------------------------------------------------------
+say "4/8  Docker Desktop (runs fMRIPrep)"
 DOCKER_OK=0
 if command -v docker >/dev/null 2>&1 && docker info >/dev/null 2>&1; then
     ok "Docker is running"
@@ -213,8 +243,8 @@ if [[ $DOCKER_OK -eq 1 ]]; then
     fi
 fi
 
-# --- 4. fMRIPrep container ---------------------------------------------------------
-say "4/7  fMRIPrep container"
+# --- 5. fMRIPrep container ---------------------------------------------------------
+say "5/8  fMRIPrep container"
 FMRIPREP_VERSION="$(config_value fmriprep.version)"; FMRIPREP_VERSION="${FMRIPREP_VERSION:-25.1.1}"
 IMAGE="nipreps/fmriprep:$FMRIPREP_VERSION"
 if [[ $DOCKER_OK -ne 1 ]]; then
@@ -231,8 +261,8 @@ else
     info "Skipped: it will download automatically the first time the pipeline runs."
 fi
 
-# --- 5. MATLAB ----------------------------------------------------------------------
-say "5/7  MATLAB (needed for ENIGMA QC)"
+# --- 6. MATLAB ----------------------------------------------------------------------
+say "6/8  MATLAB (needed for ENIGMA QC)"
 MATLAB="$(command -v matlab 2>/dev/null || true)"
 if [[ -z "$MATLAB" ]]; then
     # Newest /Applications/MATLAB_R*.app, same order the pipeline uses.
@@ -244,8 +274,8 @@ else
     todo "Install MATLAB R2022b or newer with the Image Processing Toolbox (institutional license). The ENIGMA QC scripts themselves are included."
 fi
 
-# --- 6. Settings ------------------------------------------------------------------------
-say "6/7  Settings (projects/<name>/config.yaml)"
+# --- 7. Settings ------------------------------------------------------------------------
+say "7/8  Settings (projects/<name>/config.yaml)"
 if [[ -z "$ENV_PY" ]]; then
     todo "Fill in the project settings: needs the Snakemake environment first (step 2)."
 elif [[ $DRY_RUN -eq 1 ]]; then
@@ -254,8 +284,8 @@ else
     "$ENV_PY" tools/fill_config.py
 fi
 
-# --- 7. Final check ------------------------------------------------------------------------
-say "7/7  Checking everything"
+# --- 8. Final check ------------------------------------------------------------------------
+say "8/8  Checking everything"
 if [[ -n "$ENV_PY" ]]; then
     check_opts=""; [[ $DRY_RUN -eq 1 ]] && check_opts="--quick"
     PATH="$(dirname "$ENV_PY"):$PATH" "$ENV_PY" tools/check_requirements.py $check_opts || true
