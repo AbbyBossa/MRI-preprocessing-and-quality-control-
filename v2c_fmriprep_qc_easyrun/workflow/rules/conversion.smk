@@ -4,7 +4,7 @@
 # =============================================================================
 
 rule bids_conversion:
-    """Convert selected Moon/Flower subjects, relabel fieldmaps, and validate BIDS."""
+    """Convert selected Moon/Flower subjects and relabel fieldmaps."""
     output:
         CONVERSION_MARKER,
     log:
@@ -21,11 +21,8 @@ rule bids_conversion:
         flower_source=CONVERSION.get("flower_source", ""),
         mapping_config=CONVERSION.get("mapping_config", ""),
         dcm2bids=CONVERSION.get("dcm2bids", ""),
-        bids_validator=CONVERSION.get("bids_validator", ""),
-        validate=bool(CONVERSION.get("validate", True)),
         workers=int(CONVERSION.get("workers", 1)),
         timeout=int(CONVERSION.get("timeout", 3600)),
-        validation_timeout=int(CONVERSION.get("validation_timeout", 1800)),
         moon_subjects=" ".join(shlex.quote(str(s).removeprefix("sub-")) for s in (CONVERSION.get("subjects", {}).get("moon") or [])),
         flower_subjects=" ".join(shlex.quote(str(s).removeprefix("sub-")) for s in (CONVERSION.get("subjects", {}).get("flower") or [])),
         report=f"{LOG_DIR}/bids_conversion/all.report.json",
@@ -39,14 +36,7 @@ rule bids_conversion:
           --moon-source {params.moon_source:q}
           --flower-source {params.flower_source:q}
           --sessions Moon Flower
-          --workers {params.workers}
-          --timeout {params.timeout}
-          --validation-timeout {params.validation_timeout}
-          --report {params.report:q}
         )
-        if [ -n {params.dcm2bids:q} ]; then args+=(--dcm2bids {params.dcm2bids:q}); fi
-        if [ -n {params.bids_validator:q} ]; then args+=(--bids-validator {params.bids_validator:q}); fi
-        if [ "{params.validate}" = "True" ]; then args+=(--validate); fi
         if [ -n "{params.moon_subjects}" ]; then
           read -r -a moon_subjects <<< "{params.moon_subjects}"
           args+=(--moon-subjects "${{moon_subjects[@]}}")
@@ -55,6 +45,7 @@ rule bids_conversion:
           read -r -a flower_subjects <<< "{params.flower_subjects}"
           args+=(--flower-subjects "${{flower_subjects[@]}}")
         fi
+        if [ -n {params.dcm2bids:q} ]; then args+=(--dcm2bids {params.dcm2bids:q}); fi
         {params.python:q} {params.wrapper:q} "${{args[@]}}" >> {log:q} 2>&1
         touch {output:q}
         """

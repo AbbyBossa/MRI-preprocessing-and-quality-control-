@@ -41,11 +41,8 @@ properties:
       flower_source: {$ref: "#/$defs/path"}
       mapping_config: {$ref: "#/$defs/path"}
       dcm2bids: {$ref: "#/$defs/path"}
-      bids_validator: {$ref: "#/$defs/path"}
-      validate: {type: [boolean, string]}
       workers: {type: integer, minimum: 1}
       timeout: {type: integer, minimum: 60}
-      validation_timeout: {type: integer, minimum: 60}
       subjects:
         type: object
         additionalProperties: false

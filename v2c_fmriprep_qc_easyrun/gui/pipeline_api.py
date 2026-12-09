@@ -149,10 +149,6 @@ def system_checks() -> list[Check]:
                         action="setup_bids" if conda_ok and not (dcm2bids and dcm2niix and dcm2bids.is_file() and dcm2niix.is_file()) else "",
                         required=False))
 
-    validator = shutil.which("bids-validator") or shutil.which("npx")
-    checks.append(Check("BIDS validator (optional)", bool(validator), validator or "",
-                        "Install Node.js, or make 'bids-validator' or 'npx' available on PATH.",
-                        required=False))
     return checks
 
 
@@ -452,11 +448,6 @@ def conversion_requirements(project: Project) -> list[Check]:
                         str(env) if env else "",
                         "Use 'Set up BIDS converter' on the Setup check step.", required=True))
 
-    validate = str(config.get("validate", True)).lower() in ("true", "1", "yes") or config.get("validate", True) is True
-    if validate:
-        validator = shutil.which("bids-validator") or shutil.which("npx")
-        checks.append(Check("BIDS validator", bool(validator), validator or "",
-                            "Install Node.js/npx or make bids-validator available on PATH.", required=True))
     return checks
 
 

@@ -170,7 +170,7 @@ def step_bids_conversion() -> None:
         nav(True)
         return
 
-    st.write("Convert selected Moon/Flower DICOM folders into the project BIDS dataset, relabel fieldmaps, and run BIDS validation.")
+    st.write("Convert selected Moon/Flower DICOM folders into the project BIDS dataset and relabel fieldmaps.")
     conversion = project.config.get("bids_conversion") or {}
     moon = conversion.get("subjects", {}).get("moon") or []
     flower = conversion.get("subjects", {}).get("flower") or []
@@ -189,9 +189,9 @@ def step_bids_conversion() -> None:
     if status["done"]:
         report = status["report"]
         if report.get("success"):
-            st.success("DICOM conversion and validation completed successfully. Processing can continue.")
+            st.success("DICOM conversion completed successfully. Processing can continue.")
         else:
-            st.error("Conversion or validation did not complete successfully.")
+            st.error("Conversion did not complete successfully.")
         if status["log"].is_file():
             with st.expander("Conversion report and log"):
                 st.json(report)
@@ -245,7 +245,7 @@ def step_processing() -> None:
     project = api.load_project(state.project)
     conversion = api.conversion_status(project)
     if conversion["enabled"] and not (conversion["done"] and conversion["report"].get("success", False)):
-        st.error("DICOM conversion or validation has not completed successfully. Return to BIDS Conversion first.")
+        st.error("DICOM conversion has not completed successfully. Return to BIDS Conversion first.")
         nav(False, "Complete BIDS Conversion before Processing")
         return
 

@@ -101,10 +101,5 @@ bids_conversion:
   flower_source: ""
   mapping_config: ""
   dcm2bids: ""
-  bids_validator: ""
   workers: 1
   timeout: 3600
-  validation_timeout: 1800
-  subjects:
-    moon: []
-    flower: []

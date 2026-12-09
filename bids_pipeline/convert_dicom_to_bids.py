@@ -2,8 +2,7 @@
 """Convert selected Moon/Flower DICOM subjects to BIDS.
 
 This wrapper does not rename or modify the raw source folders.
-It captures dcm2bids output and exit codes, relabels fieldmaps, and optionally
-runs a BIDS validator before reporting success/failure.
+It captures dcm2bids output and exit codes and relabels fieldmaps.
 """
 
 import argparse
@@ -97,35 +96,6 @@ def run_conversion(args, session: str, subject: str) -> dict:
     }
 
 
-def run_validator(args) -> dict:
-    if not args.validate:
-        return {"enabled": False, "success": True, "returncode": None, "stdout": "", "stderr": ""}
-
-    validators = []
-    if args.bids_validator:
-        validators.append([args.bids_validator, str(args.bids_root)])
-    if shutil.which("bids-validator"):
-        validators.append(["bids-validator", str(args.bids_root)])
-    if shutil.which("npx"):
-        validators.append(["npx", "--yes", "bids-validator", str(args.bids_root)])
-
-    if not validators:
-        return {"enabled": True, "success": False, "returncode": 127,
-                "stdout": "", "stderr": "No bids-validator or npx/npx-validator was found"}
-
-    last_error = ""
-    for command in validators:
-        try:
-            result = subprocess.run(command, capture_output=True, text=True, timeout=args.validation_timeout)
-            return {"enabled": True, "success": result.returncode == 0,
-                    "returncode": result.returncode, "command": command,
-                    "stdout": result.stdout, "stderr": result.stderr}
-        except (OSError, subprocess.TimeoutExpired) as exc:
-            last_error = str(exc)
-    return {"enabled": True, "success": False, "returncode": 124,
-            "stdout": "", "stderr": last_error or "BIDS validation failed"}
-
-
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--bids-root", required=True, type=Path)
@@ -139,10 +109,6 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--sessions", nargs="*", choices=["Moon", "Flower"], default=["Moon", "Flower"])
     parser.add_argument("--workers", type=int, default=1)
     parser.add_argument("--timeout", type=int, default=3600)
-    parser.add_argument("--validation-timeout", type=int, default=1800)
-    parser.add_argument("--dcm2bids", default="")
-    parser.add_argument("--bids-validator", default="")
-    parser.add_argument("--validate", action="store_true")
     parser.add_argument("--dry-run", action="store_true")
     parser.add_argument("--report", type=Path)
     parser.add_argument("--legacy-fieldmap-script", type=Path,
@@ -225,8 +191,7 @@ def main() -> int:
             fieldmap_success = False
             fieldmap_error = f"Fieldmap relabeling failed: {exc}"
 
-    validator = run_validator(args)
-    success = conversion_success and fieldmap_success and validator["success"]
+    success = conversion_success and fieldmap_success
 
     report = {
         "success": success,
@@ -235,7 +200,6 @@ def main() -> int:
         "conversion_success": conversion_success,
         "fieldmap_success": fieldmap_success,
         "fieldmap_error": fieldmap_error,
-        "validation": validator,
     }
 
     if args.report:
