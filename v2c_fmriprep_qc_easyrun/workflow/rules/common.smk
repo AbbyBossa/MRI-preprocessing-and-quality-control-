@@ -67,7 +67,20 @@ def validate_config(cfg: dict) -> list[str]:
                 f"{cfg.get('project_name', '<name>')}), or edit {CONFIG_FILE}."]
 
     bids = Path(cfg["bids_dir"]).expanduser()
-    if not (bids / "dataset_description.json").is_file():
+    conversion = cfg.get("bids_conversion") or {}
+    conversion_enabled = str(conversion.get("enabled", False)).lower() in ("true", "1", "yes") or conversion.get("enabled") is True
+
+    if conversion_enabled:
+        for key in ("moon_source", "flower_source", "mapping_config"):
+            value = str(conversion.get(key) or "")
+            if not value:
+                problems.append(f"bids_conversion.{key} is required when DICOM conversion is enabled.")
+            elif key == "mapping_config":
+                if not Path(value).expanduser().is_file():
+                    problems.append(f"bids_conversion.mapping_config not found: '{value}'.")
+            elif not Path(value).expanduser().is_dir():
+                problems.append(f"bids_conversion.{key} source folder not found: '{value}'.")
+    elif not (bids / "dataset_description.json").is_file():
         problems.append(
             f"bids_dir '{bids}' is not a BIDS dataset (no dataset_description.json found). "
             f"Check the 'bids_dir' path in {CONFIG_FILE}."
@@ -191,11 +204,27 @@ if RESOURCE_PLAN["tight"]:
                    "it may be stopped partway ('exit 137'). Docker Desktop → Settings → Resources → Memory: raise it.")
 
 # --- Subjects --------------------------------------------------------------------
-ALL_SUBJECTS = discover_subjects(Path(BIDS_DIR))
+CONVERSION = dict(config.get("bids_conversion") or {})
+CONVERSION_ENABLED = str(CONVERSION.get("enabled", False)).lower() in ("true", "1", "yes") or CONVERSION.get("enabled") is True
+
+if CONVERSION_ENABLED:
+    raw_subjects = set()
+    for key, source_key in (("moon", "moon_source"), ("flower", "flower_source")):
+        selected = [str(s).removeprefix("sub-") for s in (CONVERSION.get("subjects", {}).get(key) or [])]
+        if selected:
+            raw_subjects.update(selected)
+        else:
+            source = Path(str(CONVERSION.get(source_key) or "")).expanduser()
+            raw_subjects.update(p.name.removeprefix("sub-") for p in source.glob("sub-*") if p.is_dir())
+            raw_subjects.update(p.name for p in source.iterdir() if p.is_dir() and not p.name.startswith("."))
+    ALL_SUBJECTS = sorted(raw_subjects)
+else:
+    ALL_SUBJECTS = discover_subjects(Path(BIDS_DIR))
+
 if not ALL_SUBJECTS:
     raise WorkflowError(
-        f"No subject folders (sub-*) found in '{BIDS_DIR}'. "
-        "Subject folders must sit directly inside the BIDS root."
+        f"No subject folders found for project '{PROJECT}'. "
+        "Use subjects in bids_conversion or add sub-* folders to the selected raw source."
     )
 
 _include = [_as_label(s) for s in config.get("subjects", {}).get("include") or []]
@@ -235,6 +264,8 @@ FREESURFER_IN_FMRIPREP = "--fs-no-reconall" not in (FMRIPREP.get("extra_args") o
 RECON_DONE = f"{FMRIPREP_FS_DIR}/sub-{{subject}}/scripts/recon-all.done"
 FREESURFER_OK = f"{LOG_DIR}/fmriprep/sub-{{subject}}.freesurfer_ok"
 FSAVERAGE_MARKER = f"{FMRIPREP_FS_DIR}/fsaverage/surf/lh.white"
+CONVERSION_MARKER = f"{LOG_DIR}/bids_conversion/all.done"
+CONVERSION_WRAPPER = str(Path(workflow.basedir).parent.parent / "bids_pipeline" / "convert_dicom_to_bids.py")
 
 # Only subjects that already finished fMRIPrep and still have a work folder can be
 # cleaned. Deciding this here (not via rule inputs) means asking for cleanup can

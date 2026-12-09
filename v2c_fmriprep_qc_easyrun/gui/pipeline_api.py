@@ -17,6 +17,7 @@ import sys
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
+import json
 
 import yaml
 
@@ -83,6 +84,29 @@ def system_checks() -> list[Check]:
     snakemake = paths.get("SNAKEMAKE", "")
     checks.append(Check("Snakemake (the pipeline's engine)", bool(snakemake) and Path(snakemake).is_file(),
                         snakemake, "Run the setup once in Terminal:  bash tools/setup.sh"))
+
+    conda_text = str(paths.get("CONDA_BASE", "")).strip()
+    conda_base = Path(conda_text) if conda_text else None
+    conda = Path(conda_text) / "bin" / "conda" if conda_text else None
+    conda_ok = bool(conda and conda.is_file())
+    bids_env_candidates = []
+    if paths.get("CONDA_BASE"):
+        bids_env_candidates.append(Path(paths["CONDA_BASE"]) / "envs" / "dcm2bids")
+    bids_env_candidates.append(Path.home() / ".conda" / "envs" / "dcm2bids")
+    bids_env = next((p for p in bids_env_candidates if (p / "bin" / "dcm2bids").is_file()), None)
+    dcm2bids = bids_env / "bin" / "dcm2bids" if bids_env else None
+    dcm2niix = bids_env / "bin" / "dcm2niix" if bids_env else None
+
+    checks.append(Check("Conda (for DICOM conversion)", conda_ok,
+                        str(conda) if conda_ok else "",
+                        "Install Miniforge or another Conda distribution, then press 'Check again'.",
+                        required=False))
+    checks.append(Check("dcm2bids and dcm2niix",
+                        bool(dcm2bids and dcm2niix and dcm2bids.is_file() and dcm2niix.is_file()),
+                        str(dcm2bids.parent) if dcm2bids else "",
+                        "Install the BIDS converter environment from bids_pipeline/environment.yaml.",
+                        action="setup_bids" if conda_ok and not (dcm2bids and dcm2niix and dcm2bids.is_file() and dcm2niix.is_file()) else "",
+                        required=False))
     docker = paths.get("DOCKER", "")
     if not docker:
         checks.append(Check("Docker Desktop installed", False, "",
@@ -127,6 +151,7 @@ def system_checks() -> list[Check]:
     checks.append(Check("Free disk space", free_gb >= 50, f"{free_gb:.0f} GB free",
                         "fMRIPrep needs about 10–50 GB per subject while it runs. Free up space or use a bigger disk.",
                         required=False))
+
     return checks
 
 
@@ -145,6 +170,18 @@ def do_action(action: str) -> str:
         subprocess.Popen([paths["DOCKER"], "pull", "--platform", "linux/amd64", image],
                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
         return f"Downloading {image} in the background (about 7 GB). You can continue meanwhile."
+    if action == "setup_bids" and paths.get("CONDA_BASE"):
+        conda = Path(str(paths.get("CONDA_BASE", ""))) / "bin" / "conda"
+        if not conda.is_file():
+            return "Conda was not found. Install Miniforge first, then press 'Check again'."
+        environment = PIPE_DIR.parent / "bids_pipeline" / "environment.yaml"
+        if not environment.is_file():
+            return f"Missing converter environment file: {environment}"
+        env_list = run([str(conda), "env", "list"], timeout=30)
+        exists = any(line.split()[0] == "dcm2bids" for line in env_list.stdout.splitlines() if line.strip())
+        command = [str(conda), "env", "update", "-n", "dcm2bids", "-f", str(environment)] if exists else [str(conda), "env", "create", "-n", "dcm2bids", "-f", str(environment)]
+        subprocess.Popen(command, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+        return "Setting up dcm2bids and dcm2niix in the background. This may take several minutes; then press 'Check again'."
     return "Nothing to do automatically for this one; follow the instructions shown."
 
 
@@ -338,7 +375,7 @@ def progress(project: Project) -> Progress:
         states.append(SubjectState(s, state, "done" if enigma_done(project, s) else "waiting", started, hours))
     status_order = {"running": 0, "waiting": 1, "failed": 2, "done": 3}
     states.sort(key=lambda s: (status_order.get(s.fmriprep, 99), int(s.subject) if s.subject.isdigit() else 10**9, s.subject))
-    per = statistics.median(durations) if durations else DEFAULT_HOURS_PER_SUBJECT
+    per = project.config.get("fmriprep")["hours_per_subject"] if project.config.get("fmriprep") and project.config.get("fmriprep").get("hours_per_subject") else DEFAULT_HOURS_PER_SUBJECT
     basis = (f"median of {len(durations)} finished subject(s) on this computer" if durations
              else f"typical {DEFAULT_HOURS_PER_SUBJECT} h per subject (will improve once one finishes)")
     fm = project.config.get("fmriprep") or {}
@@ -382,3 +419,59 @@ def finished_but_planned(project: Project) -> list[str]:
 def keep_results(project: str) -> str:
     out = pipeline_cmd("keep-results", "-p", project, "--yes", timeout=300)
     return (out.stdout + out.stderr).strip().splitlines()[-1] if (out.stdout + out.stderr).strip() else ""
+
+
+def start_conversion(project: str) -> tuple[bool, str]:
+    """Start only the optional DICOM conversion target."""
+    out = pipeline_cmd("run", "-p", project, "bids_conversion_only", timeout=180)
+    text = (out.stdout + out.stderr).strip()
+    return out.returncode == 0, text.splitlines()[-1] if text else ""
+
+
+def conversion_requirements(project: Project) -> list[Check]:
+    config = project.config.get("bids_conversion") or {}
+    checks = []
+
+    mapping_text = str(config.get("mapping_config", "")).strip()
+    mapping = Path(mapping_text).expanduser() if mapping_text else None
+    checks.append(Check("BIDS sequence mapping", bool(mapping and mapping.is_file()), str(mapping) if mapping else "",
+                        "Set bids_conversion.mapping_config to the sequence mapping JSON.", required=True))
+
+    for label, key in (("Moon source", "moon_source"), ("Flower source", "flower_source")):
+        source_text = str(config.get(key, "")).strip()
+        source = Path(source_text).expanduser() if source_text else None
+        checks.append(Check(label, bool(source and source.is_dir()), str(source) if source else "",
+                            f"Set bids_conversion.{key} to an existing raw DICOM folder.", required=True))
+
+    paths = env_paths()
+    conda_text = str(paths.get("CONDA_BASE", "")).strip()
+    conda_base = Path(conda_text) if conda_text else None
+    candidates = ([conda_base / "envs" / "dcm2bids", Path.home() / ".conda" / "envs" / "dcm2bids"]
+                  if conda_base else [Path.home() / ".conda" / "envs" / "dcm2bids"])
+    env = next((p for p in candidates if (p / "bin" / "dcm2bids").is_file()), None)
+    dcm = env / "bin" / "dcm2bids" if env else None
+    niix = env / "bin" / "dcm2niix" if env else None
+    checks.append(Check("dcm2bids and dcm2niix", bool(dcm and niix and dcm.is_file() and niix.is_file()),
+                        str(env) if env else "",
+                        "Use 'Set up BIDS converter' on the Setup check step.", required=True))
+
+    return checks
+
+
+def conversion_status(project: Project) -> dict:
+    config = project.config.get("bids_conversion") or {}
+    marker = project.output_root / "logs" / "bids_conversion" / "all.done"
+    report = project.output_root / "logs" / "bids_conversion" / "all.report.json"
+    data = {}
+    if report.is_file():
+        try:
+            data = json.loads(report.read_text())
+        except (json.JSONDecodeError, OSError):
+            data = {"success": False, "error": "Could not read conversion report"}
+    return {
+        "enabled": str(config.get("enabled", False)).lower() in ("true", "1", "yes") or config.get("enabled") is True,
+        "configured": bool(config.get("moon_source") or config.get("flower_source")),
+        "done": marker.is_file(),
+        "report": data,
+        "log": project.output_root / "logs" / "bids_conversion" / "all.log",
+    }

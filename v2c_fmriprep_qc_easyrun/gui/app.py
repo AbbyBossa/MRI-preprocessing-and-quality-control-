@@ -1,7 +1,7 @@
 """
 gui/app.py — the pipeline's step-by-step screen (wizard): one step at a time, with Back / Next.
 
-  1 Setup check     2 Project     3 Processing     4 Review subjects     5 Clinical data     6 Analysis
+  1 Setup check     2 Project     3 BIDS Conversion     4 Processing     5 Review subjects     6 Clinical data     7 Analysis
 
 Open it with:  ./pipeline gui     (shown in your web browser; runs on THIS computer only, 127.0.0.1)
 This file only shows things and collects choices. The work is done by tested modules:
@@ -24,7 +24,7 @@ import qc_decisions  # noqa: E402
 import reports  # noqa: E402
 import workbook as wb  # noqa: E402
 
-STEPS = ["Setup check", "Project", "Processing", "Review subjects", "Clinical data", "Analysis"]
+STEPS = ["Setup check", "Project", "BIDS Conversion", "Processing", "Review subjects", "Clinical data", "Analysis"]
 TEMPLATE = api.PIPE_DIR / "resources" / "templates" / "clinical_workbook.xlsx"
 
 st.set_page_config(page_title="Neuroimaging pipeline", layout="wide")
@@ -75,14 +75,33 @@ def step_setup() -> None:
         st.rerun()
     with st.spinner("Checking…"):
         checks = api.system_checks()
+    current_section = ""
     for i, c in enumerate(checks):
+        if c.name == "Snakemake (the pipeline's engine)":
+            section = "Pipeline engine"
+        elif "DICOM conversion" in c.name or c.name == "dcm2bids and dcm2niix":
+            section = "DICOM → BIDS conversion"
+        elif c.name.startswith("Docker") or c.name.startswith("Memory") or c.name.startswith("fMRIPrep"):
+            section = "fMRIPrep processing"
+        elif c.name.startswith("MATLAB"):
+            section = "ENIGMA QC"
+        elif c.name == "Free disk space":
+            section = "Disk & workspace"
+        else:
+            section = "Other requirements"
+
+        if section != current_section:
+            st.markdown(f"#### {section}")
+            current_section = section
+
         box = st.container(border=True)
         icon = "✅" if c.ok else ("❌" if c.required else "⚠️")
         box.markdown(f"{icon} **{c.name}**" + (f" — {c.detail}" if c.detail else "") + ("" if c.required else "  *(optional)*"))
         if not c.ok:
             box.write(f"What to do: {c.fix}")
             if c.action and box.button({"open_docker": "Open Docker Desktop", "open_matlab": "Open MATLAB",
-                                        "pull_image": "Download fMRIPrep now"}[c.action], key=f"act{i}"):
+                                        "pull_image": "Download fMRIPrep now",
+                                        "setup_bids": "Set up BIDS converter"}[c.action], key=f"act{i}"):
                 box.info(api.do_action(c.action))
     missing = [c.name for c in checks if c.required and not c.ok]
     if missing:
@@ -159,7 +178,54 @@ def step_project() -> None:
         "Create the new project first" if new_mode_unfinished else "Open or create a project first")
 
 
-# ---- 3. Processing -----------------------------------------------------------------------------------
+# ---- 3. BIDS Conversion -----------------------------------------------------------------------------------
+def step_bids_conversion() -> None:
+    project = api.load_project(state.project)
+    status = api.conversion_status(project)
+
+    if not status["enabled"]:
+        st.success("This project uses an existing BIDS dataset. Conversion is skipped.")
+        nav(True)
+        return
+
+    st.write("Convert selected Moon/Flower DICOM folders into the project BIDS dataset and relabel fieldmaps.")
+    conversion = project.config.get("bids_conversion") or {}
+    moon = conversion.get("subjects", {}).get("moon") or []
+    flower = conversion.get("subjects", {}).get("flower") or []
+    st.caption(f"Moon: {', '.join('sub-' + str(s) for s in moon) or 'auto-discover'}  ·  "
+               f"Flower: {', '.join('sub-' + str(s) for s in flower) or 'auto-discover'}")
+
+    requirements = api.conversion_requirements(project)
+    for check in requirements:
+        icon = "✅" if check.ok else "❌"
+        st.write(f"{icon} **{check.name}**" + (f" — `{check.detail}`" if check.detail else "") )
+        if not check.ok:
+            st.caption(check.fix)
+
+    requirements_ok = all(check.ok for check in requirements)
+
+    if status["done"]:
+        report = status["report"]
+        if report.get("success"):
+            st.success("DICOM conversion completed successfully. Processing can continue.")
+        else:
+            st.error("Conversion did not complete successfully.")
+        if status["log"].is_file():
+            with st.expander("Conversion report and log"):
+                st.json(report)
+                st.code(status["log"].read_text(errors="replace")[-12000:] or "No log output.")
+    else:
+        st.warning("Conversion has not completed successfully yet.")
+        if st.button("Start DICOM conversion", type="primary", disabled=not requirements_ok):
+            ok, message = api.start_conversion(project.name)
+            (st.success if ok else st.error)(message)
+            st.rerun()
+
+    nav(status["done"] and status["report"].get("success", False),
+        "Complete conversion successfully before Processing")
+
+
+# ---- 4. Processing -----------------------------------------------------------------------------------
 def hours_text(h: float | None) -> str:
     if h is None:
         return "—"
@@ -195,6 +261,12 @@ def progress_panel(project: api.Project) -> None:
 
 def step_processing() -> None:
     project = api.load_project(state.project)
+    conversion = api.conversion_status(project)
+    if conversion["enabled"] and not (conversion["done"] and conversion["report"].get("success", False)):
+        st.error("DICOM conversion has not completed successfully. Return to BIDS Conversion first.")
+        nav(False, "Complete BIDS Conversion before Processing")
+        return
+
     subjects, _, _ = api.check_bids_folder(project.bids_dir)
     st.markdown(f"#### Project: {project.name}")
     st.caption(f"Data: {project.bids_dir}  ·  {len(subjects)} subjects  ·  results: {project.output_root}")
@@ -229,7 +301,7 @@ def step_processing() -> None:
     nav(True)
 
 
-# ---- 4. Review -------------------------------------------------------------------------------------------
+# ---- 5. Review -------------------------------------------------------------------------------------------
 def step_review() -> None:
     project = api.load_project(state.project)
     decisions = qc_decisions.read(project.qc_decisions)
@@ -279,7 +351,7 @@ def step_review() -> None:
     nav(True)
 
 
-# ---- 5. Clinical data --------------------------------------------------------------------------------
+# ---- 6. Clinical data --------------------------------------------------------------------------------
 def step_clinical() -> None:
     project = api.load_project(state.project)
     st.write("Your clinical workbook: one **Clinical Data** tab (one row per subject) and one **Clinical Assessments** tab.")
@@ -317,11 +389,11 @@ def step_clinical() -> None:
     nav(state.workbook_ok, "Fix the workbook problems first")
 
 
-# ---- 6. Analysis ------------------------------------------------------------------------------------------
+# ---- 7. Analysis ------------------------------------------------------------------------------------------
 def step_analysis() -> None:
     project = api.load_project(state.project)
     if "workbook_book" not in state:
-        st.info("Load the clinical workbook in step 5 first."); nav(True); return
+        st.info("Load the clinical workbook in step 6 first."); nav(True); return
     bids_subjects, _, _ = api.check_bids_folder(project.bids_dir)
     check = wb.check_workbook(state.workbook_book, bids_subjects)
     brain = pd.read_csv(project.brain_stats) if project.brain_stats.is_file() else None
@@ -341,4 +413,4 @@ def step_analysis() -> None:
 
 if not state.project and state.step > 2:
     go(2)
-[step_setup, step_project, step_processing, step_review, step_clinical, step_analysis][state.step - 1]()
+[step_setup, step_project, step_bids_conversion, step_processing, step_review, step_clinical, step_analysis][state.step - 1]()

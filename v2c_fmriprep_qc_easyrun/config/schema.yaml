@@ -32,6 +32,24 @@ properties:
       exclude: {$ref: "#/$defs/id_list"}
   test_subjects: {$ref: "#/$defs/id_list"}
 
+  bids_conversion:
+    type: object
+    additionalProperties: false
+    properties:
+      enabled: {type: [boolean, string]}
+      moon_source: {$ref: "#/$defs/path"}
+      flower_source: {$ref: "#/$defs/path"}
+      mapping_config: {$ref: "#/$defs/path"}
+      dcm2bids: {$ref: "#/$defs/path"}
+      workers: {type: integer, minimum: 1}
+      timeout: {type: integer, minimum: 60}
+      subjects:
+        type: object
+        additionalProperties: false
+        properties:
+          moon: {$ref: "#/$defs/id_list"}
+          flower: {$ref: "#/$defs/id_list"}
+
   fmriprep:
     type: object
     additionalProperties: false

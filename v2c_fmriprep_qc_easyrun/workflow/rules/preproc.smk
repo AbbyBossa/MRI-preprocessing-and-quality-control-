@@ -45,7 +45,11 @@ rule fsaverage:
 
 
 def fmriprep_inputs(wildcards) -> dict:
-    inputs = {"subject_dir": f"{BIDS_DIR}/sub-{wildcards.subject}"}
+    inputs = {}
+    if CONVERSION_ENABLED:
+        inputs["bids_conversion"] = ancient(CONVERSION_MARKER)
+    else:
+        inputs["subject_dir"] = f"{BIDS_DIR}/sub-{wildcards.subject}"
     if FREESURFER_IN_FMRIPREP:
         inputs["fsaverage"] = ancient(FSAVERAGE_MARKER)      # must exist; its date never triggers reruns
     return inputs
