@@ -520,3 +520,44 @@ def setup_status() -> dict:
 
     text = log_file.read_text(errors="replace") if log_file.is_file() else ""
     return {"running": running, "pid": pid, "log": text, "log_file": log_file}
+
+
+def resolve_mapping_config(project: Project) -> tuple[Path, list[str]]:
+    """Use project mapping override if valid; otherwise use the shared repository config.json."""
+    problems = []
+    conversion = project.config.get("bids_conversion") or {}
+    override = str(conversion.get("mapping_config", "")).strip()
+    mapping = Path(override).expanduser().resolve() if override else (PIPE_DIR.parent / "bids_pipeline" / "config.json")
+
+    if not mapping.is_file():
+        return mapping, [f"Mapping config not found: {mapping}"]
+    try:
+        data = json.loads(mapping.read_text())
+    except json.JSONDecodeError as exc:
+        return mapping, [f"Mapping config is not valid JSON: {exc}"]
+    except OSError as exc:
+        return mapping, [f"Cannot read mapping config: {exc}"]
+
+    if not isinstance(data, dict) or not isinstance(data.get("descriptions"), list):
+        problems.append("Mapping config must contain a top-level 'descriptions' array.")
+    return mapping, problems
+
+
+def set_project_mapping(project: Project, mapping_file: Path) -> tuple[bool, str]:
+    """Set a project-local mapping override in the project config."""
+    mapping_file = mapping_file.expanduser().resolve()
+    try:
+        data = json.loads(mapping_file.read_text())
+    except json.JSONDecodeError as exc:
+        return False, f"Not valid JSON: {exc}"
+    except OSError as exc:
+        return False, f"Cannot read mapping file: {exc}"
+    if not isinstance(data, dict) or not isinstance(data.get("descriptions"), list):
+        return False, "Mapping config must contain a top-level 'descriptions' array."
+
+    cfg = yaml.safe_load(project.config_file.read_text()) or {}
+    conversion = cfg.setdefault("bids_conversion", {})
+    conversion["mapping_config"] = str(mapping_file)
+    project.config_file.write_text(yaml.safe_dump(cfg, sort_keys=False))
+    project.config = cfg
+    return True, f"Project mapping set to {mapping_file}"

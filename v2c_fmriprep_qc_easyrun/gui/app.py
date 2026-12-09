@@ -16,6 +16,7 @@ from pathlib import Path
 import pandas as pd
 import streamlit as st
 import streamlit.components.v1 as components
+import yaml
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import analysis_view  # noqa: E402
@@ -251,6 +252,29 @@ def step_bids_conversion() -> None:
         st.warning("Conversion has not completed successfully yet.")
         if st.button("Start DICOM conversion", type="primary", disabled=not requirements_ok):
             ok, message = api.start_conversion(project.name)
+            (st.success if ok else st.error)(message)
+            st.rerun()
+
+    mapping, mapping_problems = api.resolve_mapping_config(project)
+    st.markdown("#### Sequence mapping")
+    st.write("Shared default:" if not (conversion.get("mapping_config") or "") else "Project mapping:")
+    st.code(str(mapping))
+    for problem in mapping_problems:
+        st.error(problem)
+
+    mapping_cols = st.columns([1, 1, 2])
+    if mapping_cols[0].button("Use shared mapping"):
+        cfg = yaml.safe_load(project.config_file.read_text()) or {}
+        conversion_cfg = cfg.setdefault("bids_conversion", {})
+        conversion_cfg.pop("mapping_config", None)
+        project.config_file.write_text(yaml.safe_dump(cfg, sort_keys=False))
+        project.config = cfg
+        st.success("Project now uses the shared bids_pipeline/config.json")
+        st.rerun()
+    if mapping_cols[1].button("Choose project mapping"):
+        chosen = api.choose_file_dialog("Choose a dcm2bids mapping JSON")
+        if chosen:
+            ok, message = api.set_project_mapping(project, Path(chosen))
             (st.success if ok else st.error)(message)
             st.rerun()
 
