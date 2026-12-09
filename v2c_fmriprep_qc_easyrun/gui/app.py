@@ -82,7 +82,8 @@ def step_setup() -> None:
         if not c.ok:
             box.write(f"What to do: {c.fix}")
             if c.action and box.button({"open_docker": "Open Docker Desktop", "open_matlab": "Open MATLAB",
-                                        "pull_image": "Download fMRIPrep now"}[c.action], key=f"act{i}"):
+                                        "pull_image": "Download fMRIPrep now",
+                                        "setup_bids": "Set up BIDS converter"}[c.action], key=f"act{i}"):
                 box.info(api.do_action(c.action))
     missing = [c.name for c in checks if c.required and not c.ok]
     if missing:
@@ -176,6 +177,15 @@ def step_bids_conversion() -> None:
     st.caption(f"Moon: {', '.join('sub-' + str(s) for s in moon) or 'auto-discover'}  ·  "
                f"Flower: {', '.join('sub-' + str(s) for s in flower) or 'auto-discover'}")
 
+    requirements = api.conversion_requirements(project)
+    for check in requirements:
+        icon = "✅" if check.ok else "❌"
+        st.write(f"{icon} **{check.name}**" + (f" — `{check.detail}`" if check.detail else "") )
+        if not check.ok:
+            st.caption(check.fix)
+
+    requirements_ok = all(check.ok for check in requirements)
+
     if status["done"]:
         report = status["report"]
         if report.get("success"):
@@ -188,7 +198,7 @@ def step_bids_conversion() -> None:
                 st.code(status["log"].read_text(errors="replace")[-12000:] or "No log output.")
     else:
         st.warning("Conversion has not completed successfully yet.")
-        if st.button("Start DICOM conversion", type="primary"):
+        if st.button("Start DICOM conversion", type="primary", disabled=not requirements_ok):
             ok, message = api.start_conversion(project.name)
             (st.success if ok else st.error)(message)
             st.rerun()
