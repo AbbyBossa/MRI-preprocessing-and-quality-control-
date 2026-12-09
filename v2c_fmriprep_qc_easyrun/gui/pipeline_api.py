@@ -84,6 +84,27 @@ def system_checks() -> list[Check]:
     snakemake = paths.get("SNAKEMAKE", "")
     checks.append(Check("Snakemake (the pipeline's engine)", bool(snakemake) and Path(snakemake).is_file(),
                         snakemake, "Run the setup once in Terminal:  bash tools/setup.sh"))
+
+    conda = Path(str(paths.get("CONDA_BASE", ""))) / "bin" / "conda"
+    conda_ok = conda.is_file()
+    bids_env_candidates = []
+    if paths.get("CONDA_BASE"):
+        bids_env_candidates.append(Path(paths["CONDA_BASE"]) / "envs" / "dcm2bids")
+    bids_env_candidates.append(Path.home() / ".conda" / "envs" / "dcm2bids")
+    bids_env = next((p for p in bids_env_candidates if (p / "bin" / "dcm2bids").is_file()), None)
+    dcm2bids = bids_env / "bin" / "dcm2bids" if bids_env else None
+    dcm2niix = bids_env / "bin" / "dcm2niix" if bids_env else None
+
+    checks.append(Check("Conda (for DICOM conversion)", conda_ok,
+                        str(conda) if conda_ok else "",
+                        "Install Miniforge or another Conda distribution, then press 'Check again'.",
+                        required=False))
+    checks.append(Check("dcm2bids and dcm2niix",
+                        bool(dcm2bids and dcm2niix and dcm2bids.is_file() and dcm2niix.is_file()),
+                        str(dcm2bids.parent) if dcm2bids else "",
+                        "Install the BIDS converter environment from bids_pipeline/environment.yaml.",
+                        action="setup_bids" if conda_ok and not (dcm2bids and dcm2niix and dcm2bids.is_file() and dcm2niix.is_file()) else "",
+                        required=False))
     docker = paths.get("DOCKER", "")
     if not docker:
         checks.append(Check("Docker Desktop installed", False, "",
@@ -127,26 +148,6 @@ def system_checks() -> list[Check]:
     free_gb = shutil.disk_usage(Path.home()).free / 1024 ** 3
     checks.append(Check("Free disk space", free_gb >= 50, f"{free_gb:.0f} GB free",
                         "fMRIPrep needs about 10–50 GB per subject while it runs. Free up space or use a bigger disk.",
-                        required=False))
-    conda = Path(str(paths.get("CONDA_BASE", ""))) / "bin" / "conda"
-    conda_ok = conda.is_file()
-    bids_env_candidates = []
-    if paths.get("CONDA_BASE"):
-        bids_env_candidates.append(Path(paths["CONDA_BASE"]) / "envs" / "dcm2bids")
-    bids_env_candidates.append(Path.home() / ".conda" / "envs" / "dcm2bids")
-    bids_env = next((p for p in bids_env_candidates if (p / "bin" / "dcm2bids").is_file()), None)
-    dcm2bids = bids_env / "bin" / "dcm2bids" if bids_env else None
-    dcm2niix = bids_env / "bin" / "dcm2niix" if bids_env else None
-
-    checks.append(Check("Conda (for DICOM conversion)", conda_ok,
-                        str(conda) if conda_ok else "",
-                        "Install Miniforge or another Conda distribution, then press 'Check again'.",
-                        required=False))
-    checks.append(Check("dcm2bids and dcm2niix",
-                        bool(dcm2bids and dcm2niix and dcm2bids.is_file() and dcm2niix.is_file()),
-                        str(dcm2bids.parent) if dcm2bids else "",
-                        "Install the BIDS converter environment from bids_pipeline/environment.yaml.",
-                        action="setup_bids" if conda_ok and not (dcm2bids and dcm2niix and dcm2bids.is_file() and dcm2niix.is_file()) else "",
                         required=False))
 
     return checks

@@ -75,7 +75,25 @@ def step_setup() -> None:
         st.rerun()
     with st.spinner("Checking…"):
         checks = api.system_checks()
+    current_section = ""
     for i, c in enumerate(checks):
+        if c.name == "Snakemake (the pipeline's engine)":
+            section = "Pipeline engine"
+        elif "DICOM conversion" in c.name or c.name == "dcm2bids and dcm2niix":
+            section = "DICOM → BIDS conversion"
+        elif c.name.startswith("Docker") or c.name.startswith("Memory") or c.name.startswith("fMRIPrep"):
+            section = "fMRIPrep processing"
+        elif c.name.startswith("MATLAB"):
+            section = "ENIGMA QC"
+        elif c.name == "Free disk space":
+            section = "Disk & workspace"
+        else:
+            section = "Other requirements"
+
+        if section != current_section:
+            st.markdown(f"#### {section}")
+            current_section = section
+
         box = st.container(border=True)
         icon = "✅" if c.ok else ("❌" if c.required else "⚠️")
         box.markdown(f"{icon} **{c.name}**" + (f" — {c.detail}" if c.detail else "") + ("" if c.required else "  *(optional)*"))
