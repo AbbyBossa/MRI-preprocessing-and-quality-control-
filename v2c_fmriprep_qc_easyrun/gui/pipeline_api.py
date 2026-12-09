@@ -17,6 +17,7 @@ import sys
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
+import json
 
 import yaml
 
@@ -338,7 +339,7 @@ def progress(project: Project) -> Progress:
         states.append(SubjectState(s, state, "done" if enigma_done(project, s) else "waiting", started, hours))
     status_order = {"running": 0, "waiting": 1, "failed": 2, "done": 3}
     states.sort(key=lambda s: (status_order.get(s.fmriprep, 99), int(s.subject) if s.subject.isdigit() else 10**9, s.subject))
-    per = statistics.median(durations) if durations else DEFAULT_HOURS_PER_SUBJECT
+    per = project.config.get("fmriprep")["hours_per_subject"] if project.config.get("fmriprep") and project.config.get("fmriprep").get("hours_per_subject") else DEFAULT_HOURS_PER_SUBJECT
     basis = (f"median of {len(durations)} finished subject(s) on this computer" if durations
              else f"typical {DEFAULT_HOURS_PER_SUBJECT} h per subject (will improve once one finishes)")
     fm = project.config.get("fmriprep") or {}
@@ -382,3 +383,29 @@ def finished_but_planned(project: Project) -> list[str]:
 def keep_results(project: str) -> str:
     out = pipeline_cmd("keep-results", "-p", project, "--yes", timeout=300)
     return (out.stdout + out.stderr).strip().splitlines()[-1] if (out.stdout + out.stderr).strip() else ""
+
+
+def start_conversion(project: str) -> tuple[bool, str]:
+    """Start only the optional DICOM conversion target."""
+    out = pipeline_cmd("run", "-p", project, "bids_conversion_only", timeout=180)
+    text = (out.stdout + out.stderr).strip()
+    return out.returncode == 0, text.splitlines()[-1] if text else ""
+
+
+def conversion_status(project: Project) -> dict:
+    config = project.config.get("bids_conversion") or {}
+    marker = project.output_root / "logs" / "bids_conversion" / "all.done"
+    report = project.output_root / "logs" / "bids_conversion" / "all.report.json"
+    data = {}
+    if report.is_file():
+        try:
+            data = json.loads(report.read_text())
+        except (json.JSONDecodeError, OSError):
+            data = {"success": False, "error": "Could not read conversion report"}
+    return {
+        "enabled": str(config.get("enabled", False)).lower() in ("true", "1", "yes") or config.get("enabled") is True,
+        "configured": bool(config.get("moon_source") or config.get("flower_source")),
+        "done": marker.is_file(),
+        "report": data,
+        "log": project.output_root / "logs" / "bids_conversion" / "all.log",
+    }

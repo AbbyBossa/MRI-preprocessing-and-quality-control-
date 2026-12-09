@@ -91,3 +91,20 @@ brain_stats:
 # Full description: docs/stages/clinical-stats.md
 clinical:
   workbook: ""
+
+# --- Optional DICOM to BIDS conversion --------------------------------------
+# Set enabled: true only for projects that start with raw DICOM data.
+# Existing BIDS-only projects can leave this section disabled or omit it.
+bids_conversion:
+  enabled: false
+  moon_source: ""
+  flower_source: ""
+  mapping_config: ""
+  dcm2bids: ""
+  bids_validator: ""
+  workers: 1
+  timeout: 3600
+  validation_timeout: 1800
+  subjects:
+    moon: []
+    flower: []

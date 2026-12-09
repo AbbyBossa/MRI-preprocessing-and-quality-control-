@@ -16,6 +16,7 @@
 
 
 include: "rules/common.smk"
+include: "rules/conversion.smk"
 include: "rules/preproc.smk"
 include: "rules/enigma_qc.smk"
 include: "rules/brain_stats.smk"
@@ -29,6 +30,7 @@ localrules:
     brain_stats,
     clean_work_all,
     clean_work,
+    bids_conversion_only,
 
 
 rule all:
