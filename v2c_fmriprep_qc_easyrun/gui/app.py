@@ -91,15 +91,17 @@ def step_setup() -> None:
 
     setup = api.setup_status()
     setup_cols = st.columns([1, 1, 1, 2])
-    if setup_cols[0].button("Run setup", type="primary", disabled=setup["running"]):
-        ok, message = api.start_setup()
-        (st.success if ok else st.warning)(message)
-        st.rerun()
-    if setup_cols[1].button("Test setup (dry run)", disabled=setup["running"]):
+    if setup_cols[0].button("Test setup (dry run)", disabled=setup["running"]):
         ok, message = api.start_setup(dry_run=True)
         (st.success if ok else st.warning)(message)
         st.rerun()
-    if setup_cols[2].button("Check again"):
+    if setup_cols[1].button("Check again"):
+        st.rerun()
+
+    confirm_setup = setup_cols[2].checkbox("I understand setup may install software", value=False)
+    if setup_cols[2].button("Run setup", type="primary", disabled=setup["running"] or not confirm_setup):
+        ok, message = api.start_setup()
+        (st.success if ok else st.warning)(message)
         st.rerun()
 
     setup_output_panel()
