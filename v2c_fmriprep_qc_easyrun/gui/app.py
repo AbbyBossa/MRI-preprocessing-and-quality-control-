@@ -90,12 +90,16 @@ def step_setup() -> None:
     st.write("Checks that everything the pipeline needs is installed and running on this computer.")
 
     setup = api.setup_status()
-    setup_cols = st.columns([1, 1, 3])
+    setup_cols = st.columns([1, 1, 1, 2])
     if setup_cols[0].button("Run setup", type="primary", disabled=setup["running"]):
         ok, message = api.start_setup()
         (st.success if ok else st.warning)(message)
         st.rerun()
-    if setup_cols[1].button("Check again"):
+    if setup_cols[1].button("Test setup (dry run)", disabled=setup["running"]):
+        ok, message = api.start_setup(dry_run=True)
+        (st.success if ok else st.warning)(message)
+        st.rerun()
+    if setup_cols[2].button("Check again"):
         st.rerun()
 
     setup_output_panel()
