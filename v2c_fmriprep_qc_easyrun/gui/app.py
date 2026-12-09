@@ -69,10 +69,37 @@ st.title(f"{state.step}. {STEPS[state.step - 1]}")
 
 
 # ---- 1. Setup check -------------------------------------------------------------------------------
+@st.fragment(run_every="5s")
+def setup_output_panel() -> None:
+    setup = api.setup_status()
+    if setup["running"]:
+        st.info(f"Setup is running (process {setup['pid']}). It may download software and can take several minutes.")
+    elif setup["log"]:
+        if "Setup complete" in setup["log"]:
+            st.success("Setup finished successfully.")
+        elif "Still to do" in setup["log"]:
+            st.warning("Setup finished with items left to do.")
+        elif setup["pid"]:
+            st.warning("Setup stopped before completion.")
+    if setup["log"]:
+        with st.expander("Setup output"):
+            st.code(setup["log"][-16000:] or "No output yet.")
+
+
 def step_setup() -> None:
     st.write("Checks that everything the pipeline needs is installed and running on this computer.")
-    if st.button("Check again"):
+
+    setup = api.setup_status()
+    setup_cols = st.columns([1, 1, 3])
+    if setup_cols[0].button("Run setup", type="primary", disabled=setup["running"]):
+        ok, message = api.start_setup()
+        (st.success if ok else st.warning)(message)
         st.rerun()
+    if setup_cols[1].button("Check again"):
+        st.rerun()
+
+    setup_output_panel()
+
     with st.spinner("Checking…"):
         checks = api.system_checks()
     current_section = ""

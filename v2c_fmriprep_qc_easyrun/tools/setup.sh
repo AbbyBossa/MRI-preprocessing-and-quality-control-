@@ -6,6 +6,7 @@
 #     bash tools/setup.sh              # asks before each install or download
 #     bash tools/setup.sh --yes        # answer "yes" to every question
 #     bash tools/setup.sh --dry-run    # only show what would be done; changes nothing
+#     bash tools/setup.sh --gui        # GUI-driven setup; skips project-specific settings
 #
 # What it does (each step is skipped if already done, so it's safe to run again):
 #   1. conda      — installs Miniforge (free conda, no admin password) if no conda is found
@@ -30,10 +31,12 @@ cd "$REPO"
 
 ASSUME_YES=0
 DRY_RUN=0
+GUI_MODE=0
 for arg in "$@"; do
     case "$arg" in
         --yes|-y) ASSUME_YES=1 ;;
         --dry-run) DRY_RUN=1 ;;
+        --gui|-g) ASSUME_YES=1; GUI_MODE=1 ;;
         -h|--help) sed -n '2,25p' "$0"; exit 0 ;;
         *) echo "Unknown option: $arg (use --yes, --dry-run or --help)"; exit 2 ;;
     esac
@@ -276,7 +279,14 @@ fi
 
 # --- 7. Settings ------------------------------------------------------------------------
 say "7/8  Settings (projects/<name>/config.yaml)"
-if [[ -z "$ENV_PY" ]]; then
+if [[ $GUI_MODE -eq 1 ]]; then
+    info "GUI mode: skips project-specific settings."
+    if [[ -n "$ENV_PY" ]]; then
+        ok "Project settings can be configured later in projects/*/config.yaml"
+    else
+        todo "Fill in the project settings: needs the Snakemake environment first (step 2)."
+    fi
+elif [[ -z "$ENV_PY" ]]; then
     todo "Fill in the project settings: needs the Snakemake environment first (step 2)."
 elif [[ $DRY_RUN -eq 1 ]]; then
     info "(dry run) would run: python tools/fill_config.py"

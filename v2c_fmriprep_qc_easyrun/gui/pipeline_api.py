@@ -475,3 +475,48 @@ def conversion_status(project: Project) -> dict:
         "report": data,
         "log": project.output_root / "logs" / "bids_conversion" / "all.log",
     }
+
+
+def start_setup(dry_run: bool = False) -> tuple[bool, str]:
+    """Start the terminal setup script once, with GUI mode and live log output."""
+    status = setup_status()
+    if status["running"]:
+        return False, "Setup is already running."
+
+    log_file = PIPE_DIR / ".gui_setup.log"
+    pid_file = PIPE_DIR / ".gui_setup.pid"
+    log_file.write_text("Starting setup…\n")
+    with log_file.open("ab", buffering=0) as log:
+        args = ["bash", "tools/setup.sh", "--gui"]
+        if dry_run:
+            args.append("--dry-run")
+        process = subprocess.Popen(
+            args,
+            cwd=PIPE_DIR,
+            stdout=log,
+            stderr=subprocess.STDOUT,
+            start_new_session=True,
+        )
+    pid_file.write_text(str(process.pid))
+    return True, f"Setup started (process {process.pid})."
+
+
+def setup_status() -> dict:
+    """Return live setup process and log status for the GUI."""
+    log_file = PIPE_DIR / ".gui_setup.log"
+    pid_file = PIPE_DIR / ".gui_setup.pid"
+    pid = 0
+    if pid_file.is_file():
+        try:
+            pid = int(pid_file.read_text().strip())
+        except (OSError, ValueError):
+            pid = 0
+
+    running = False
+    if pid:
+        ps = run(["ps", "-p", str(pid), "-o", "stat="], timeout=5)
+        stat = ps.stdout.strip()
+        running = ps.returncode == 0 and bool(stat) and not stat.startswith("Z")
+
+    text = log_file.read_text(errors="replace") if log_file.is_file() else ""
+    return {"running": running, "pid": pid, "log": text, "log_file": log_file}
