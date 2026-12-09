@@ -29,3 +29,7 @@ license.txt
 # Local project configuration files may contain machine-specific paths
 **/projects/*/config.yaml
 **/projects/*/config.yaml.bak
+
+# GUI setup process state
+.gui_setup.log
+.gui_setup.pid
