@@ -1,0 +1,12 @@
+# Conda environment for running the pipeline (Snakemake + helpers).
+# Created by tools/setup.sh:   conda env create -f workflow/envs/snakemake.yaml
+# Versions are pinned to the ones the pipeline was tested with.
+name: snakemake
+channels:
+  - conda-forge
+  - bioconda
+  - nodefaults        # never use Anaconda's "defaults" channel (licensing for large organizations)
+dependencies:
+  - python=3.13
+  - snakemake=9.20.0
+  - pyyaml=6.0

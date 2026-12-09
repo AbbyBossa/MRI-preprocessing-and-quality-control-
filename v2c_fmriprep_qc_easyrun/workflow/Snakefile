@@ -1,0 +1,48 @@
+# =============================================================================
+#  fMRIPrep preprocessing + ENIGMA structural QC pipeline
+#
+#  Run from the repository root:
+#    snakemake --profile profiles/local -n        # dry run: show what would run
+#    snakemake --profile profiles/local test      # fMRIPrep on test subject(s) only
+#    snakemake --profile profiles/local           # every subject: fMRIPrep + ENIGMA QC webpages
+#    snakemake --profile profiles/local enigma_qc # ENIGMA QC webpages (runs fMRIPrep first if needed)
+#    snakemake --profile profiles/local clean_work_all   # opt-in: delete work files
+#
+#  See docs/running.md for a step-by-step guide.
+# =============================================================================
+
+# Settings come from one project's config file, passed with --configfile (./pipeline does
+# this: ./pipeline run -p <name>  ->  --configfile projects/<name>/config.yaml).
+
+
+include: "rules/common.smk"
+include: "rules/preproc.smk"
+include: "rules/enigma_qc.smk"
+include: "rules/brain_stats.smk"
+
+
+# Targets and cleanup are quick bookkeeping; never send them to the cluster queue.
+localrules:
+    all,
+    test,
+    enigma_qc,
+    brain_stats,
+    clean_work_all,
+    clean_work,
+
+
+rule all:
+    input:
+        expand(REPORT, subject=SUBJECTS),
+        enigma_qc_webpages(),
+        brain_stats_outputs(),
+
+
+rule test:
+    input:
+        expand(REPORT, subject=TEST_SUBJECTS),
+
+
+rule clean_work_all:
+    input:
+        expand(CLEAN_MARKER, subject=CLEANABLE_SUBJECTS),

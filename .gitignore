@@ -1,0 +1,31 @@
+# macOS metadata
+.DS_Store
+
+# Repository-generated environments and caches
+.envs/
+venv/
+__pycache__/
+*.py[cod]
+
+# Pipeline runtime output, logs, and run records
+runs/
+logs/
+work/
+results/
+.snakemake/
+.pipeline_env
+
+# Local project settings and protected files
+projects/*/config.yaml
+projects/*/config.yaml.bak
+license.txt
+*.docx
+
+# Derived imaging data
+*.nii
+*.nii.gz
+*.dcm
+
+# Local project configuration files may contain machine-specific paths
+**/projects/*/config.yaml
+**/projects/*/config.yaml.bak

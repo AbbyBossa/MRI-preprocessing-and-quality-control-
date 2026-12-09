@@ -1,0 +1,384 @@
+"""
+gui/pipeline_api.py — what the wizard needs from the pipeline, without any screen code.
+
+Checks (tools and computer), projects (list / read / create), BIDS folder checks, starting and
+stopping runs (through ./pipeline, so the wizard and the command line behave the same), and
+per-subject progress with a time estimate. Everything is found relative to the pipeline folder
+or the project's config, so it works for any user on any Mac (and Linux).
+"""
+
+import os
+import platform
+import re
+import shutil
+import statistics
+import subprocess
+import sys
+from dataclasses import dataclass, field
+from datetime import datetime
+from pathlib import Path
+
+import yaml
+
+PIPE_DIR = Path(__file__).resolve().parent.parent
+DEFAULT_HOURS_PER_SUBJECT = 4.5     # fMRIPrep with FreeSurfer on an Apple Silicon Mac (emulated)
+
+sys.path.insert(0, str(PIPE_DIR / "tools"))
+from run_status import summarize  # noqa: E402  (same log reading as ./pipeline status)
+import resources  # noqa: E402  (same CPU/memory plan as ./pipeline run)
+
+
+# ---- tools and computer ---------------------------------------------------------------------
+
+@dataclass
+class Check:
+    name: str
+    ok: bool
+    detail: str = ""
+    fix: str = ""            # what to do, in plain words
+    action: str = ""         # a button the screen can offer: open_docker, open_matlab, pull_image
+    required: bool = True
+
+
+def env_paths() -> dict[str, str]:
+    """Paths found by tools/pipeline_env.sh (it writes .pipeline_env); runs it first if needed."""
+    subprocess.run(["bash", str(PIPE_DIR / "tools" / "pipeline_env.sh")], capture_output=True, cwd=PIPE_DIR)
+    values = {}
+    cache = PIPE_DIR / ".pipeline_env"
+    if cache.is_file():
+        for line in cache.read_text().splitlines():
+            if "=" in line and not line.startswith("#"):
+                key, value = line.split("=", 1)
+                values[key.strip()] = value.strip().strip('"')
+    return values
+
+
+def run(cmd: list[str], timeout: int = 30) -> subprocess.CompletedProcess:
+    try:
+        return subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, cwd=PIPE_DIR)
+    except (OSError, subprocess.TimeoutExpired) as problem:
+        return subprocess.CompletedProcess(cmd, 1, "", str(problem))
+
+
+def computer_memory_gb() -> float:
+    if platform.system() == "Darwin":
+        out = run(["sysctl", "-n", "hw.memsize"]).stdout.strip()
+        return int(out) / 1024 ** 3 if out.isdigit() else 0.0
+    try:
+        return os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES") / 1024 ** 3
+    except (ValueError, OSError):
+        return 0.0
+
+
+def fmriprep_version() -> str:
+    """The version the template asks for (projects may differ; checked again at the project step)."""
+    template = yaml.safe_load((PIPE_DIR / "resources" / "templates" / "config.yaml").read_text())
+    return str(template["fmriprep"]["version"])
+
+
+def system_checks() -> list[Check]:
+    """Everything the computer needs before a project can run, with what to do if it's missing."""
+    paths = env_paths()
+    checks = []
+    snakemake = paths.get("SNAKEMAKE", "")
+    checks.append(Check("Snakemake (the pipeline's engine)", bool(snakemake) and Path(snakemake).is_file(),
+                        snakemake, "Run the setup once in Terminal:  bash tools/setup.sh"))
+    docker = paths.get("DOCKER", "")
+    if not docker:
+        checks.append(Check("Docker Desktop installed", False, "",
+                            "Install Docker Desktop (free for education): https://www.docker.com/products/docker-desktop/ "
+                            "— or run  bash tools/setup.sh  which downloads it. Then check again."))
+    else:
+        # `docker info` exits 0 even when it can't reach Docker, so "running" = it reports a server version.
+        info = run([docker, "info", "--format", "{{.ServerVersion}} {{.MemTotal}} {{.NCPU}}"], timeout=20)
+        fields = info.stdout.split()
+        running = info.returncode == 0 and len(fields) == 3 and fields[0] not in ("", "<no", "0")
+        checks.append(Check("Docker Desktop running", running, docker,
+                            "Open Docker Desktop and wait until it says 'Engine running', then check again.",
+                            action="open_docker"))
+        if running:
+            mem_bytes, cpus = fields[1], fields[2]
+            docker_gb, total_gb = int(mem_bytes) / 1024 ** 3, computer_memory_gb()
+            plan = resources.plan("auto", "auto", int(mem_bytes) // 1024 ** 2, int(cpus))
+            suggested_gb = max(8, int(total_gb) - 8)          # leave ~8 GB for macOS and other programs
+            better = resources.plan("auto", "auto", suggested_gb * 1024, int(cpus))
+            enough = not plan["tight"]
+            detail = f"{plan['summary']}; this computer has {total_gb:.0f} GB"
+            if enough and better["parallel"] > plan["parallel"]:
+                detail += (f". Tip: give Docker {suggested_gb} GB (Docker Desktop → Settings → Resources → Memory) "
+                           f"to run {better['parallel']} subjects at once instead of {plan['parallel']}")
+            checks.append(Check("Memory and CPUs for fMRIPrep", enough, detail,
+                                f"Docker Desktop → Settings → Resources → Memory: set at least 10 GB "
+                                f"(recommended: {suggested_gb} GB), Apply & restart, then check again."))
+            image = f"nipreps/fmriprep:{fmriprep_version()}"
+            have = run([docker, "image", "inspect", image], timeout=20).returncode == 0
+            pulling = bool(run(["pgrep", "-f", f"docker pull.*{image}"]).stdout.strip())
+            checks.append(Check(f"fMRIPrep {fmriprep_version()} downloaded", have,
+                                "downloading now…" if pulling and not have else image,
+                                "Download it (about 7 GB, once; can take 30+ minutes). You can keep going meanwhile; "
+                                "the first run would also download it.", action="" if pulling else "pull_image",
+                                required=False))
+    matlab = paths.get("MATLAB", "")
+    checks.append(Check("MATLAB (for ENIGMA QC images)", bool(matlab), matlab,
+                        "Install MATLAB R2022b or newer with the Image Processing Toolbox (institutional license), "
+                        "open it once to sign in, then check again. Without it, ENIGMA QC is skipped.",
+                        action="open_matlab" if matlab else "", required=False))
+    free_gb = shutil.disk_usage(Path.home()).free / 1024 ** 3
+    checks.append(Check("Free disk space", free_gb >= 50, f"{free_gb:.0f} GB free",
+                        "fMRIPrep needs about 10–50 GB per subject while it runs. Free up space or use a bigger disk.",
+                        required=False))
+    return checks
+
+
+def do_action(action: str) -> str:
+    """Start what a check's button offers. Returns a short message for the screen."""
+    paths = env_paths()
+    if action == "open_docker" and platform.system() == "Darwin":
+        run(["open", "-a", "Docker"])
+        return "Opening Docker Desktop… it can take a minute to start. Then press 'Check again'."
+    if action == "open_matlab" and paths.get("MATLAB"):
+        app = Path(paths["MATLAB"]).parent.parent      # .../MATLAB_R20xx.app
+        run(["open", str(app)]) if platform.system() == "Darwin" else None
+        return "Opening MATLAB… sign in if it asks, then press 'Check again'."
+    if action == "pull_image" and paths.get("DOCKER"):
+        image = f"nipreps/fmriprep:{fmriprep_version()}"
+        subprocess.Popen([paths["DOCKER"], "pull", "--platform", "linux/amd64", image],
+                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+        return f"Downloading {image} in the background (about 7 GB). You can continue meanwhile."
+    return "Nothing to do automatically for this one; follow the instructions shown."
+
+
+def choose_folder_dialog(prompt: str) -> str:
+    """The Mac's normal 'Choose folder' window (the screen runs on this computer). '' if cancelled."""
+    if platform.system() != "Darwin":
+        return ""
+    out = run(["osascript", "-e", f'POSIX path of (choose folder with prompt "{prompt}")'], timeout=600)
+    return out.stdout.strip().rstrip("/") if out.returncode == 0 else ""
+
+
+def choose_file_dialog(prompt: str) -> str:
+    if platform.system() != "Darwin":
+        return ""
+    out = run(["osascript", "-e", f'POSIX path of (choose file with prompt "{prompt}")'], timeout=600)
+    return out.stdout.strip() if out.returncode == 0 else ""
+
+
+# ---- projects -------------------------------------------------------------------------------
+
+@dataclass
+class Project:
+    name: str
+    config_file: Path
+    config: dict
+    bids_dir: Path
+    output_root: Path
+    output_dir: Path
+    log_dir: Path
+    enigma_dir: Path
+    freesurfer_dir: Path
+    brain_stats: Path
+    results_dir: Path
+    qc_decisions: Path
+
+
+def list_projects() -> list[str]:
+    return sorted(p.parent.name for p in (PIPE_DIR / "projects").glob("*/config.yaml"))
+
+
+def load_project(name: str) -> Project:
+    """Where everything of a project lives (same rules as workflow/rules/common.smk)."""
+    config_file = PIPE_DIR / "projects" / name / "config.yaml"
+    cfg = yaml.safe_load(config_file.read_text()) or {}
+    bids = Path(str(cfg.get("bids_dir", ""))).expanduser()
+    root = Path(str(cfg.get("output_root") or bids / "derivatives")).expanduser()
+    out = Path(str(cfg.get("output_dir") or root / "fmriprep")).expanduser()
+    eqc = cfg.get("enigma_qc") or {}
+    return Project(name, config_file, cfg, bids, root, out, root / "logs",
+                   Path(str(eqc.get("qc_dir") or root / "enigma_qc")).expanduser(),
+                   Path(str(eqc.get("freesurfer_dir") or out / "sourcedata" / "freesurfer")).expanduser(),
+                   root / "brain_stats" / "brain_stats_wide.csv", root / "results" / "clinical",
+                   root / "qc" / "qc_decisions.tsv")
+
+
+def check_bids_folder(path: Path) -> tuple[list[str], list[str], list[str]]:
+    """(subjects, problems that block, notes). A BIDS dataset root needs dataset_description.json
+    and sub-* folders; each subject needs at least one T1w scan for fMRIPrep."""
+    problems, notes = [], []
+    if not path.is_dir():
+        return [], [f"Folder not found: {path}"], []
+    if not (path / "dataset_description.json").is_file():
+        problems.append("No dataset_description.json here, so this isn't the top folder of a BIDS dataset. "
+                        "Choose the folder that contains dataset_description.json and the sub-* folders.")
+    subjects = sorted(p.name.removeprefix("sub-") for p in path.glob("sub-*") if p.is_dir())
+    if not subjects:
+        problems.append("No subject folders (sub-*) directly inside this folder.")
+    for s in subjects:
+        if not list((path / f"sub-{s}").glob("**/anat/*_T1w.nii*")):
+            notes.append(f"sub-{s} has no T1w scan; fMRIPrep would fail for it.")
+    if " " in str(path):
+        notes.append("The folder path contains a space; ENIGMA QC can't handle that. Renaming folders avoids it.")
+    return subjects, problems, notes
+
+
+def create_project(name: str, bids_dir: Path, license_file: Path) -> tuple[bool, str]:
+    """projects/<name>/config.yaml from the template, filled in by tools/fill_config.py."""
+    if not re.fullmatch(r"[A-Za-z0-9_-]+", name):
+        return False, "Use only letters, digits, _ and - in the project name (no spaces)."
+    if name in list_projects():
+        return False, f"A project called '{name}' already exists; open it instead, or choose another name."
+    py = env_paths().get("ENV_PY") or sys.executable
+    out = run([py, "tools/fill_config.py", "--project", name, "--bids", str(bids_dir),
+               "--license", str(license_file)], timeout=60)
+    if out.returncode != 0:
+        return False, (out.stdout + out.stderr).strip().splitlines()[-1]
+    return True, f"Project '{name}' created (projects/{name}/config.yaml)."
+
+
+# ---- runs and progress --------------------------------------------------------------------------
+
+def pipeline_cmd(*args: str, timeout: int = 120) -> subprocess.CompletedProcess:
+    return run(["bash", str(PIPE_DIR / "pipeline"), *args], timeout=timeout)
+
+
+def start_run(project: str) -> tuple[bool, str]:
+    out = pipeline_cmd("run", "-p", project, timeout=180)
+    text = (out.stdout + out.stderr).strip()
+    return out.returncode == 0, text.splitlines()[-1] if text else ""
+
+
+def stop_run(project: str) -> str:
+    out = pipeline_cmd("stop", "-p", project, timeout=120)
+    return (out.stdout + out.stderr).strip().splitlines()[-1] if (out.stdout + out.stderr).strip() else ""
+
+
+def run_record(project: str) -> dict:
+    rec = PIPE_DIR / "runs" / project / "current.run"
+    if not rec.is_file():
+        return {}
+    return dict(line.split("=", 1) for line in rec.read_text().splitlines() if "=" in line)
+
+
+def run_alive(record: dict) -> bool:
+    pid = record.get("pid", "")
+    if not pid.isdigit():
+        return False
+    try:
+        os.kill(int(pid), 0)
+        return True
+    except OSError:
+        return False
+
+
+def _log_time(line: str) -> datetime | None:
+    """'[Tue Sep 29 18:26:30 EDT 2026] Starting fMRIPrep ...' -> datetime (time zone ignored)."""
+    m = re.match(r"\[\w{3} (\w{3}) +(\d+) (\d+:\d+:\d+) \w+ (\d{4})\]", line)
+    return datetime.strptime(" ".join(m.groups()), "%b %d %H:%M:%S %Y") if m else None
+
+
+def fmriprep_duration_hours(log: Path) -> float | None:
+    """Hours between the 'Starting' and 'Finished' lines the pipeline writes into a subject's log."""
+    if not log.is_file():
+        return None
+    lines = log.read_text(errors="replace").splitlines()
+    start = next((_log_time(l) for l in lines if "Starting fMRIPrep" in l), None)
+    end = next((_log_time(l) for l in reversed(lines) if "Finished fMRIPrep" in l), None)
+    return (end - start).total_seconds() / 3600 if start and end and end > start else None
+
+
+@dataclass
+class SubjectState:
+    subject: str
+    fmriprep: str            # done / running / waiting / failed
+    enigma: str              # done / waiting / off
+    started: datetime | None = None
+    hours: float | None = None
+
+
+@dataclass
+class Progress:
+    running: bool
+    record: dict
+    subjects: list[SubjectState] = field(default_factory=list)
+    summary: dict = field(default_factory=dict)       # from tools/run_status.py
+    hours_per_subject: float = DEFAULT_HOURS_PER_SUBJECT
+    estimate_basis: str = ""
+    hours_left: float | None = None
+    parallel: int = 1
+
+
+def enigma_done(project: Project, subject: str) -> bool:
+    return any(any((project.enigma_dir / module / f"sub-{subject}").glob("*.png")) for module in ("subcortical", "cortical"))
+
+
+def progress(project: Project) -> Progress:
+    record = run_record(project.name)
+    alive = run_alive(record)
+    text = Path(record["log"]).read_text(errors="replace") if record.get("log") and Path(record["log"]).is_file() else ""
+    summary = summarize(text) if text else {}
+    running_jobs = " ".join(summary.get("running", []))
+    failed_rules = summary.get("failed", [])
+    subjects = sorted(p.name.removeprefix("sub-") for p in project.bids_dir.glob("sub-*") if p.is_dir())
+    states, durations = [], []
+    for s in subjects:
+        log = project.log_dir / "fmriprep" / f"sub-{s}.log"
+        hours = fmriprep_duration_hours(log)
+        if hours:
+            durations.append(hours)
+        if (project.output_dir / f"sub-{s}.html").is_file():
+            state = "done"
+        elif alive and f"subject={s})" in running_jobs:
+            state = "running"
+        elif "fmriprep" in failed_rules and log.is_file() and "Finished fMRIPrep" not in log.read_text(errors="replace"):
+            state = "failed"
+        else:
+            state = "waiting"
+        started = None
+        if state == "running" and log.is_file():
+            started = next((_log_time(l) for l in log.read_text(errors="replace").splitlines() if "Starting fMRIPrep" in l), None)
+        states.append(SubjectState(s, state, "done" if enigma_done(project, s) else "waiting", started, hours))
+    status_order = {"running": 0, "waiting": 1, "failed": 2, "done": 3}
+    states.sort(key=lambda s: (status_order.get(s.fmriprep, 99), int(s.subject) if s.subject.isdigit() else 10**9, s.subject))
+    per = statistics.median(durations) if durations else DEFAULT_HOURS_PER_SUBJECT
+    basis = (f"median of {len(durations)} finished subject(s) on this computer" if durations
+             else f"typical {DEFAULT_HOURS_PER_SUBJECT} h per subject (will improve once one finishes)")
+    fm = project.config.get("fmriprep") or {}
+    slots = resources.plan(fm.get("threads", "auto"), fm.get("mem_mb", "auto"))["parallel"]
+    left = None
+    if alive:
+        # Subjects run side by side in up to `slots` lanes: what's left of the running ones, then the
+        # waiting ones in batches of `slots`.
+        running_left = [max(0.25, per - (datetime.now() - st.started).total_seconds() / 3600)
+                        for st in states if st.fmriprep == "running" and st.started]
+        waiting = sum(1 for st in states if st.fmriprep == "waiting")
+        free_now = max(0, slots - len(running_left))
+        batches = max(0, -(-(waiting - free_now) // slots)) if waiting > free_now else 0
+        left = max(running_left + ([per] if waiting and free_now else [0])) + batches * per
+    return Progress(alive, record, states, summary, per, basis, left, slots)
+
+
+def open_in_browser(path: Path) -> None:
+    """Open a local file (e.g. an fMRIPrep report) in the computer's normal browser."""
+    run(["open", str(path)] if platform.system() == "Darwin" else ["xdg-open", str(path)])
+
+
+def finished_but_planned(project: Project) -> list[str]:
+    """Subjects that already have an fMRIPrep report but that a run would redo (e.g. after upgrading,
+    when Snakemake sees changed bookkeeping parameters). Read from a dry run."""
+    out = pipeline_cmd("dryrun", "-p", project.name, timeout=300)
+    redo, subject, in_fmriprep = set(), None, False
+    for line in out.stdout.splitlines():          # each job: "rule fmriprep:", "output: ...", "reason: ..."
+        stripped = line.strip()
+        if re.match(r"^(local)?rule \S+:$", stripped):
+            in_fmriprep, subject = stripped.split()[-1] == "fmriprep:", None
+        elif in_fmriprep and stripped.startswith("output:"):
+            m = re.search(r"/sub-([A-Za-z0-9]+)\.html", stripped)
+            subject = m.group(1) if m else None
+        elif in_fmriprep and subject and stripped.startswith("reason:") and \
+                ("Params have changed" in stripped or "Code has changed" in stripped):
+            redo.add(subject)
+    return sorted((s for s in redo if (project.output_dir / f"sub-{s}.html").is_file()), key=lambda s: (len(s), s))
+
+
+def keep_results(project: str) -> str:
+    out = pipeline_cmd("keep-results", "-p", project, "--yes", timeout=300)
+    return (out.stdout + out.stderr).strip().splitlines()[-1] if (out.stdout + out.stderr).strip() else ""

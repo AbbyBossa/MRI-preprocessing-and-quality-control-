@@ -1,0 +1,82 @@
+# JSON schema for project configs (projects/<name>/config.yaml).
+# Checked at every start, including dry runs; problems are reported in plain language
+# by workflow/rules/common.smk. When adding a setting: add it here, to
+# resources/templates/config.yaml, and to docs/configuration.md.
+$schema: "https://json-schema.org/draft/2020-12/schema"
+type: object
+additionalProperties: false
+required: [project_name, bids_dir, freesurfer_license, fmriprep]
+
+$defs:
+  path: {type: string}
+  id_list:
+    type: array
+    items: {type: [string, integer]}
+
+properties:
+  project_name:
+    type: string
+    pattern: "^[A-Za-z0-9_-]+$"
+  bids_dir: {$ref: "#/$defs/path"}
+  output_root: {$ref: "#/$defs/path"}
+  # Advanced overrides; normally derived from output_root.
+  output_dir: {$ref: "#/$defs/path"}
+  work_root: {$ref: "#/$defs/path"}
+  freesurfer_license: {$ref: "#/$defs/path"}
+
+  subjects:
+    type: object
+    additionalProperties: false
+    properties:
+      include: {$ref: "#/$defs/id_list"}
+      exclude: {$ref: "#/$defs/id_list"}
+  test_subjects: {$ref: "#/$defs/id_list"}
+
+  fmriprep:
+    type: object
+    additionalProperties: false
+    required: [version, container_engine, output_spaces, threads, mem_mb, runtime]
+    properties:
+      version: {type: [string, number]}
+      container_engine: {enum: [docker, apptainer]}
+      docker_platform: {type: string}
+      apptainer_image: {type: string}
+      output_spaces: {type: string}
+      extra_args: {type: string}
+      threads:
+        anyOf: [{type: integer, minimum: 1}, {const: auto}]
+      mem_mb:
+        anyOf: [{type: integer, minimum: 1000}, {const: auto}]
+      runtime: {type: integer, minimum: 1}
+
+  enigma_qc:
+    type: object
+    additionalProperties: false
+    properties:
+      enabled: {type: [boolean, string]}
+      scripts_dirs: {type: array, items: {type: string}}
+      matlab_cmd: {type: string}
+      modules:
+        type: array
+        items: {enum: [subcortical, cortical]}
+      freesurfer_dir: {type: string}
+      qc_dir: {type: string}
+      threads: {type: integer, minimum: 1}
+      mem_mb: {type: integer, minimum: 100}
+      runtime: {type: integer, minimum: 1}
+
+  brain_stats:
+    type: object
+    additionalProperties: false
+    properties:
+      enabled: {type: [boolean, string]}
+      parcellations:
+        type: array
+        minItems: 1
+        items: {enum: [aparc, aparc.DKTatlas, aparc.a2009s]}
+
+  clinical:
+    type: object
+    additionalProperties: false
+    properties:
+      workbook: {type: string}

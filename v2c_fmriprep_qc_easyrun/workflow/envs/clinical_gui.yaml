@@ -1,0 +1,18 @@
+# Conda environment for the clinical statistics GUI (added in v2c).
+# Created automatically by `./pipeline gui` the first time (in .envs/clinical_gui inside the
+# pipeline folder; a few minutes, a few hundred MB). Versions pinned for reproducible statistics.
+name: clinical_gui
+channels:
+  - conda-forge
+  - nodefaults        # never use Anaconda's "defaults" channel (licensing for large organizations)
+dependencies:
+  - python=3.13
+  - numpy=2.5.3
+  - pandas=3.0.6
+  - scipy=1.18.1          # t-tests, ANOVA, correlations, FDR
+  - statsmodels=0.15.0    # GLM / regression
+  - openpyxl=3.1.5        # reading and writing Excel workbooks
+  - matplotlib=3.11.2     # figures
+  - streamlit=1.65.0      # the point-and-click screen, shown in your browser, on this computer only
+  - pytest=9.1.1          # the statistics tests
+  - pyyaml
