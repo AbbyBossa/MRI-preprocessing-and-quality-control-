@@ -439,12 +439,20 @@ def conversion_summary(report: dict, log_text: str, open_failures: bool = False)
                 st.caption("Fieldmaps are relabeled after every chosen subject converts successfully.")
         with tabs[1]:
             if conversions:
-                ordered = sorted(conversions, key=lambda c: (bool(c.get("success")), _subject_order(str(c.get("subject"))),
-                                                            c.get("session") != "Moon"))
-                labels = [f"{'✅' if c.get('success') else '❌'} sub-{c.get('subject')} · {c.get('session')}" for c in ordered]
-                pick = st.selectbox("Subject and session", range(len(ordered)), format_func=lambda i: labels[i],
-                                    key="conversion_output_pick", help="Failed conversions are listed first.")
-                c = ordered[pick]
+                per_subject: dict[str, dict[str, dict]] = {}
+                for c in conversions:
+                    per_subject.setdefault(str(c.get("subject")), {})[c.get("session", "")] = c
+                has_failure = {s: any(not c.get("success") for c in runs.values()) for s, runs in per_subject.items()}
+                subjects = sorted(per_subject, key=lambda s: (not has_failure[s], _subject_order(s)))
+                cols = st.columns([3, 2])
+                subject = cols[0].selectbox("Subject (type to search)", subjects, key="conversion_output_subject",
+                                            format_func=lambda s: f"{'❌' if has_failure[s] else '✅'} sub-{s}",
+                                            help="Subjects with a failed conversion are listed first.")
+                runs = per_subject[subject]
+                session_names = sorted(runs, key=lambda x: (x != "Moon", x))
+                session = cols[1].selectbox("Session", session_names, key=f"conversion_output_session_{subject}",
+                                            format_func=lambda x: f"{'✅' if runs[x].get('success') else '❌'} {x}")
+                c = runs[session]
                 st.caption(f"DICOM folder: {c.get('subject_dir', '')}")
                 log_box("\n".join(part for part in (c.get("stdout", ""), c.get("stderr", "")) if part.strip()))
             else:

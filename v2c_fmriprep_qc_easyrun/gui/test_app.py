@@ -520,6 +520,7 @@ def test_finished_conversion_shows_summary_not_raw_json(dicom_study):
     shown = " ".join(c.value for c in at.code)
     assert "dcm2bids start" in shown and "\x1b" not in shown           # colour codes removed
     assert [t.label for t in at.tabs] == ["Fieldmaps ⚠️", "dcm2bids output", "Full log"]  # stub log: no fmap lines
+    assert [b.label for b in at.selectbox][-2:] == ["Subject (type to search)", "Session"]
     next(r for r in at.radio if r.key == "conversion_view").set_value("By session").run()
     assert at.dataframe[0].value.iloc[0].to_dict() == {"Subject": "sub-101", "Result": "✅ 4.3 min"}
     assert not at.exception, at.exception
