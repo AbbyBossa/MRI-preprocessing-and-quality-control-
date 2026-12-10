@@ -147,6 +147,8 @@ def step_setup() -> None:
 # ---- 2. Project --------------------------------------------------------------------------------------
 def step_project() -> None:
     projects = api.list_projects()
+    if state.get("removed_message"):
+        st.success(state.pop("removed_message"))
     mode = st.radio("What would you like to do?", ["Open an existing project", "Start a new project"],
                     index=0 if projects else 1, horizontal=True)
     if mode.startswith("Open"):
@@ -163,6 +165,7 @@ def step_project() -> None:
                 st.write(f"{len(subjects)} subjects: " + ", ".join(f"sub-{s}" for s in subjects))
             if st.button("Use this project", type="primary"):
                 state.project = pick; go(2); st.rerun()
+            remove_project_box(pick, project)
     else:
         st.write("A project = one study: its BIDS data, its settings, and where its results go.")
         kind = st.radio("Your data", ["My data is already BIDS", "Start from raw DICOMs"], horizontal=True, key="new_kind")
@@ -177,6 +180,38 @@ def step_project() -> None:
     new_mode_unfinished = mode.startswith("Start") and state.get("created_project") != state.project
     nav(bool(state.project) and not new_mode_unfinished,
         "Create the new project first" if new_mode_unfinished else "Open or create a project first")
+
+
+def remove_project_box(pick: str, project) -> None:
+    """'Remove project…' for the selected project, with a confirmation that says what is (not) deleted."""
+    st.divider()
+    running = api.run_alive(api.run_record(pick))
+    if state.get("confirm_remove") != pick:
+        if st.button("Remove project…", key="remove_project", disabled=running):
+            state.confirm_remove = pick; st.rerun()
+        st.caption("Removes the selected project from this list, e.g. a test or a study you won't continue. "
+                   "Your data and results are not deleted." if not running else
+                   f"'{pick}' is running right now, so it can't be removed. Stop the run on the Processing step first.")
+        return
+    with st.container(border=True):
+        st.markdown(f"**Remove \"{pick}\" from this list?**")
+        st.write("This only removes the project from this app. Nothing below is deleted:")
+        st.markdown(f"- BIDS folder: `{project.bids_dir}` stays\n- Results and logs: `{project.output_root}` stay")
+        st.caption(f"The project's settings are moved to `projects/.removed/`, so it can be restored later "
+                   f"by moving its folder back into `projects/`.")
+        cols = st.columns([1, 1, 3])
+        if cols[0].button(f"Remove \"{pick}\"", key="remove_confirm"):
+            ok, message = api.remove_project(pick)
+            state.confirm_remove = None
+            if ok:
+                state.removed_message = message
+                if state.project == pick:
+                    state.project = None
+            else:
+                st.error(message); return
+            st.rerun()
+        if cols[1].button("Cancel", key="remove_cancel"):
+            state.confirm_remove = None; st.rerun()
 
 
 def _clean(text: str) -> Path | None:

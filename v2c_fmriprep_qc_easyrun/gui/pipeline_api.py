@@ -224,6 +224,20 @@ def list_projects() -> list[str]:
     return sorted(p.parent.name for p in (PIPE_DIR / "projects").glob("*/config.yaml"))
 
 
+def remove_project(name: str) -> tuple[bool, str]:
+    """Take a project off the list: projects/<name>/ is moved to projects/.removed/<name>-<date-time>/
+    (move it back to restore it). Its BIDS data, DICOMs and results are not touched."""
+    folder = PIPE_DIR / "projects" / name
+    if name not in list_projects():
+        return False, f"No project called '{name}'."
+    if run_alive(run_record(name)):
+        return False, f"'{name}' is running right now. Stop the run on the Processing step first."
+    removed = PIPE_DIR / "projects" / ".removed" / f"{name}-{datetime.now():%Y%m%d-%H%M%S}"
+    removed.parent.mkdir(parents=True, exist_ok=True)
+    shutil.move(str(folder), str(removed))
+    return True, f"Removed '{name}' from the list. Its settings were kept in projects/.removed/{removed.name}."
+
+
 def load_project(name: str) -> Project:
     """Where everything of a project lives (same rules as workflow/rules/common.smk)."""
     config_file = PIPE_DIR / "projects" / name / "config.yaml"

@@ -447,3 +447,34 @@ def test_both_new_project_forms_use_the_same_fields(fake_pipeline, tmp_path):
     assert any(f"Will use: `{bids}`" in i.value for i in at.info)
     assert not next(b for b in at.button if b.key == "create_bids").disabled
     assert not at.exception, at.exception
+
+
+def test_remove_project_keeps_data_and_can_be_restored(fake_pipeline, monkeypatch):
+    root, _ = fake_pipeline
+    bids = api.load_project("demo").bids_dir
+    at = AppTest.from_file(APP, default_timeout=30)
+    at.session_state["step"], at.session_state["project"] = 2, "demo"
+    at.run()
+    next(b for b in at.button if b.key == "remove_project").click().run()
+    assert any("Remove \"demo\" from this list?" in m.value for m in at.markdown)
+    next(b for b in at.button if b.key == "remove_cancel").click().run()
+    assert api.list_projects() == ["demo"]
+
+    next(b for b in at.button if b.key == "remove_project").click().run()
+    next(b for b in at.button if b.key == "remove_confirm").click().run()
+    assert not at.exception, at.exception
+    assert api.list_projects() == [] and at.session_state["project"] is None
+    assert any("Removed 'demo'" in s.value for s in at.success)
+    assert (bids / "dataset_description.json").is_file()                     # data untouched
+    kept = list((root / "projects" / ".removed").glob("demo-*/config.yaml"))
+    assert len(kept) == 1                                                     # settings recoverable
+
+
+def test_running_project_cannot_be_removed(fake_pipeline, monkeypatch):
+    monkeypatch.setattr(api, "run_alive", lambda record: True)
+    ok, message = api.remove_project("demo")
+    assert not ok and "running" in message and api.list_projects() == ["demo"]
+    at = AppTest.from_file(APP, default_timeout=30)
+    at.session_state["step"], at.session_state["project"] = 2, "demo"
+    at.run()
+    assert next(b for b in at.button if b.key == "remove_project").disabled
