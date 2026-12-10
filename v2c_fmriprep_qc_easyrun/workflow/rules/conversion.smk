@@ -23,6 +23,8 @@ rule bids_conversion:
         dcm2bids=CONVERSION.get("dcm2bids", ""),
         workers=int(CONVERSION.get("workers", 1)),
         timeout=int(CONVERSION.get("timeout", 3600)),
+        sessions=" ".join(name for key, name in (("moon", "Moon"), ("flower", "Flower"))
+                          if (CONVERSION.get("subjects") or {}).get(key) is None or (CONVERSION.get("subjects") or {}).get(key)),
         moon_subjects=" ".join(shlex.quote(str(s).removeprefix("sub-")) for s in (CONVERSION.get("subjects", {}).get("moon") or [])),
         flower_subjects=" ".join(shlex.quote(str(s).removeprefix("sub-")) for s in (CONVERSION.get("subjects", {}).get("flower") or [])),
         report=f"{LOG_DIR}/bids_conversion/all.report.json",
@@ -35,7 +37,7 @@ rule bids_conversion:
           --mapping-config {params.mapping_config:q}
           --moon-source {params.moon_source:q}
           --flower-source {params.flower_source:q}
-          --sessions Moon Flower
+          --sessions {params.sessions}
           --workers {params.workers}
           --timeout {params.timeout}
           --report {params.report:q}

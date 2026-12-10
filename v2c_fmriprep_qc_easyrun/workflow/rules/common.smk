@@ -219,9 +219,9 @@ CONVERSION_ENABLED = str(CONVERSION.get("enabled", False)).lower() in ("true", "
 if CONVERSION_ENABLED:
     raw_subjects = set()
     for key, source_key in (("moon", "moon_source"), ("flower", "flower_source")):
-        selected = [str(s).removeprefix("sub-") for s in (CONVERSION.get("subjects", {}).get(key) or [])]
-        if selected:
-            raw_subjects.update(selected)
+        listed = (CONVERSION.get("subjects") or {}).get(key)   # not listed = all found; [] = none
+        if listed is not None:
+            raw_subjects.update(str(s).removeprefix("sub-") for s in listed)
         else:
             source = Path(str(CONVERSION.get(source_key) or "")).expanduser()
             raw_subjects.update(p.name.removeprefix("sub-") for p in source.glob("sub-*") if p.is_dir())

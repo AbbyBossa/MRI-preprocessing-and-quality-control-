@@ -6,6 +6,7 @@ Also tests review decisions and the time estimate. Run (LOCAL):
     .envs/clinical_gui/bin/python -m pytest -q gui
 """
 
+import json
 import sys
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -254,3 +255,125 @@ def test_project_mapping_override_and_back_to_shared(fake_pipeline, tmp_path):
     reloaded = api.load_project("demo")
     assert api.resolve_mapping_config(reloaded) == (shared, [])
     assert reloaded.config["project_name"] == "demo"  # rest of the config kept
+
+
+# --- Projects that start from raw DICOMs -------------------------------------------------------------
+@pytest.fixture
+def dicom_study(fake_pipeline, tmp_path, monkeypatch):
+    """Raw Moon/Flower folders, a license, and a stand-in dcm2bids environment whose scaffold
+    makes the same top-level files as the real dcm2bids_scaffold."""
+    root, _ = fake_pipeline
+    real = Path(__file__).resolve().parent.parent
+    (root / "resources" / "templates" / "config.yaml").write_text((real / "resources/templates/config.yaml").read_text())
+    raw = tmp_path / "raw"
+    for session, subjects in (("moon", ["101", "102", "103"]), ("flower", ["101", "104"])):
+        for s in subjects:
+            (raw / session / s).mkdir(parents=True)
+            (raw / session / s / "IM0001.dcm").write_bytes(b"")
+    license_file = tmp_path / "license.txt"
+    license_file.write_text("x")
+    env = tmp_path / "envs" / "dcm2bids"
+    (env / "bin").mkdir(parents=True)
+    (env / "bin" / "dcm2bids").write_text("#!/bin/sh\n")
+    scaffold = env / "bin" / "dcm2bids_scaffold"
+    scaffold.write_text('#!/bin/sh\nmkdir -p "$2/code" "$2/sourcedata" "$2/derivatives"\n'
+                        'echo \'{"Name": "x", "BIDSVersion": "1.9.0"}\' > "$2/dataset_description.json"\n')
+    scaffold.chmod(0o755)
+    monkeypatch.setattr(api, "dcm2bids_env", lambda: env)
+    parent = tmp_path / "studies"
+    parent.mkdir()
+    return parent, raw, license_file
+
+
+def _create(dicom_study, name="mf"):
+    parent, raw, license_file = dicom_study
+    return api.create_dicom_project(name, parent, "BIDS_MoonFlower", raw / "moon", raw / "flower", license_file)
+
+
+def test_create_dicom_project_scaffolds_and_links(dicom_study):
+    parent, raw, _ = dicom_study
+    ok, message = _create(dicom_study)
+    assert ok, message
+    bids = parent / "BIDS_MoonFlower" / "bids_project"
+    assert (bids / "dataset_description.json").is_file()
+
+    project = api.load_project("mf")
+    conversion = project.config["bids_conversion"]
+    assert project.bids_dir == bids and conversion["enabled"] is True
+    assert conversion["moon_source"] == str((raw / "moon").resolve())
+    assert project.config["test_subjects"] == ["101"]
+    assert "# " in project.config_file.read_text()  # template's explanations kept
+
+    moon_links = sorted(p.name for p in (bids / "sourcedata" / "MoonReward").iterdir())
+    assert moon_links == ["101", "102", "103"]
+    link = bids / "sourcedata" / "FlowerThreat" / "104"
+    assert link.is_symlink() and link.resolve() == (raw / "flower" / "104").resolve()
+
+
+def test_create_dicom_project_refuses_existing_folder(dicom_study):
+    parent, _, _ = dicom_study
+    (parent / "BIDS_MoonFlower" / "bids_project").mkdir(parents=True)
+    (parent / "BIDS_MoonFlower" / "bids_project" / "keep.txt").write_text("mine")
+    ok, message = _create(dicom_study)
+    assert not ok and "already exists" in message
+    assert "mf" not in api.list_projects()
+
+
+def test_choose_subjects_updates_links_and_never_touches_real_folders(dicom_study):
+    parent, raw, _ = dicom_study
+    _create(dicom_study)
+    project = api.load_project("mf")
+    moon_dir = project.bids_dir / "sourcedata" / "MoonReward"
+    (moon_dir / "notes").mkdir()                      # a real folder someone put there
+
+    ok, _ = api.set_conversion_subjects(project, {"moon": ["102"], "flower": []})
+    assert ok
+    project = api.load_project("mf")
+    assert api.conversion_selection(project) == {"moon": (["101", "102", "103"], ["102"]),
+                                                 "flower": (["101", "104"], [])}
+    assert sorted(p.name for p in moon_dir.iterdir()) == ["102", "notes"]
+    assert not any((project.bids_dir / "sourcedata" / "FlowerThreat").iterdir())
+    assert (raw / "moon" / "101" / "IM0001.dcm").is_file()   # originals untouched
+    assert project.config["test_subjects"] == ["102"]
+
+    ok, message = api.set_conversion_subjects(project, {"moon": [], "flower": []})
+    assert not ok and "at least one" in message
+
+
+def test_conversion_status_lists_subjects_not_converted_yet(dicom_study):
+    _create(dicom_study)
+    project = api.load_project("mf")
+    api.set_conversion_subjects(project, {"moon": ["101", "102"], "flower": []})
+    project = api.load_project("mf")
+    logs = project.output_root / "logs" / "bids_conversion"
+    logs.mkdir(parents=True)
+    (logs / "all.done").write_text("")
+    (logs / "all.report.json").write_text(json.dumps({"success": True, "conversions": [
+        {"session": "Moon", "subject": "101", "success": True}]}))
+    status = api.conversion_status(project)
+    assert status["pending"] == [("Moon", "102")] and not status["done"]
+
+    api.set_conversion_subjects(project, {"moon": ["101"], "flower": []})
+    assert api.conversion_status(api.load_project("mf"))["done"]
+
+
+def test_subject_picker_select_and_deselect_all(dicom_study):
+    _create(dicom_study)
+    at = AppTest.from_file(APP, default_timeout=30)
+    at.session_state["project"] = "mf"
+    at.session_state["step"] = 3
+    at.run()
+    assert not at.exception, at.exception
+    assert [c.label for c in at.checkbox if c.key.startswith("conv_mf_moon")] == ["101", "102", "103"]
+
+    next(b for b in at.button if b.key == "none_mf_moon").click().run()
+    next(b for b in at.button if b.key == "none_mf_flower").click().run()
+    assert "Choose at least one subject to convert." in [w.value for w in at.warning]
+
+    next(c for c in at.checkbox if c.key == "conv_mf_flower_104").check().run()
+    assert api.conversion_selection(api.load_project("mf"))["flower"][1] == ["104"]
+    assert api.conversion_selection(api.load_project("mf"))["moon"][1] == []
+
+    next(b for b in at.button if b.key == "all_mf_moon").click().run()
+    assert api.conversion_selection(api.load_project("mf"))["moon"][1] == ["101", "102", "103"]
+    assert not at.exception, at.exception

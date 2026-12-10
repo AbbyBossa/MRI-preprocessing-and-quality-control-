@@ -165,43 +165,11 @@ def step_project() -> None:
                 state.project = pick; go(2); st.rerun()
     else:
         st.write("A project = one study: its BIDS data, its settings, and where its results go.")
-        name = st.text_input("Project name (letters, digits, _ or -)", key="new_name")
-        cols = st.columns([4, 1])
-        if cols[1].button("Choose folder…", key="pick_bids"):
-            chosen = api.choose_folder_dialog("Choose the BIDS project folder (the one with dataset_description.json)")
-            state.new_bids = chosen
-            state.bids_text = chosen
-        bids = cols[0].text_input("BIDS project folder (or drag the folder here)", value=state.get("bids_text", state.get("new_bids", "")), key="bids_text")
-        cols = st.columns([4, 1])
-        if cols[1].button("Choose file…", key="pick_lic"):
-            chosen = api.choose_file_dialog("Choose your FreeSurfer license.txt")
-            state.new_license = chosen
-            state.license_text = chosen
-        license_file = cols[0].text_input("FreeSurfer license file (license.txt)", value=state.get("license_text", state.get("new_license", "")),
-                                          key="license_text",
-                                          help="Free from https://surfer.nmr.mgh.harvard.edu/registration.html")
-        bids_path = Path(bids.strip().strip("'\"").replace("\\ ", " ")).expanduser() if bids.strip() else None
-        ready = False
-        if bids_path:
-            subjects, problems, notes = api.check_bids_folder(bids_path)
-            for p in problems:
-                st.error(p)
-            for n in notes:
-                st.warning(n)
-            if subjects and not problems:
-                st.success(f"BIDS dataset with {len(subjects)} subjects: " + ", ".join(f"sub-{s}" for s in subjects)
-                           + f"  \nResults will go to `{bids_path / 'derivatives'}` (the data itself is only read).")
-                ready = True
-        lic_path = Path(license_file.strip().strip("'\"")).expanduser() if license_file.strip() else None
-        if lic_path and not (lic_path.is_file() and lic_path.stat().st_size > 0):
-            st.error("License file not found (or empty).")
-        if st.button("Create project", type="primary", disabled=not (ready and name and lic_path and lic_path.is_file())):
-            ok, message = api.create_project(name.strip(), bids_path, lic_path)
-            (st.success if ok else st.error)(message)
-            if ok:
-                state.project = state.created_project = name.strip(); go(2); st.rerun()
-        if state.project and state.get("created_project") != state.project:
-            st.caption(f"(Project '{state.project}' is still selected from before; create the new one to use it instead.)")
+        kind = st.radio("Your data", ["My data is already BIDS", "Start from raw DICOMs"], horizontal=True, key="new_kind")
+        if kind.startswith("Start"):
+            new_dicom_project()
+        else:
+            new_bids_project()
     if state.project:
         st.info(f"Current project: **{state.project}**")
     # In "new project" mode, Next waits until the new project exists, so a previously opened
@@ -211,7 +179,142 @@ def step_project() -> None:
         "Create the new project first" if new_mode_unfinished else "Open or create a project first")
 
 
+def _clean(text: str) -> Path | None:
+    text = text.strip().strip("'\"").replace("\\ ", " ")
+    return Path(text).expanduser() if text else None
+
+
+def path_field(label: str, key: str, prompt: str, file: bool = False, help: str | None = None) -> Path | None:
+    """A text box for a path with a 'Choose…' button that opens the Mac's file/folder window."""
+    cols = st.columns([4, 1])
+    if cols[1].button("Choose file…" if file else "Choose folder…", key=f"pick_{key}"):
+        chosen = (api.choose_file_dialog if file else api.choose_folder_dialog)(prompt)
+        if chosen:
+            state[key] = chosen
+    return _clean(cols[0].text_input(label, key=key, help=help))
+
+
+def _project_created(ok: bool, message: str, name: str) -> None:
+    (st.success if ok else st.error)(message)
+    if ok:
+        state.project = state.created_project = name; go(2); st.rerun()
+
+
+def new_dicom_project() -> None:
+    """Raw DICOMs: make <parent>/<study>/bids_project (dcm2bids_scaffold) and a project that converts into it."""
+    name = st.text_input("Project name (letters, digits, _ or -)", key="new_name")
+    parent = path_field("Parent folder (the study folder is made inside it)", "dicom_parent",
+                        "Choose the parent folder for the new study folder")
+    study = st.text_input("Study folder name (letters, digits, _ or -)", key="dicom_study", placeholder="BIDS_MoonFlower")
+    moon = path_field("Moon (MoonReward) DICOM folder: one folder per subject", "dicom_moon",
+                      "Choose the Moon DICOM folder (one folder per subject)")
+    flower = path_field("Flower (FlowerThreat) DICOM folder: one folder per subject", "dicom_flower",
+                        "Choose the Flower DICOM folder (one folder per subject)")
+    license_file = path_field("FreeSurfer license file (license.txt)", "dicom_license", "Choose your FreeSurfer license.txt",
+                              file=True, help="Free from https://surfer.nmr.mgh.harvard.edu/registration.html")
+
+    ready = bool(name.strip() and study.strip() and parent and moon and flower and license_file)
+    if parent and study.strip():
+        root = api.dicom_project_root(parent, study.strip())
+        st.caption(f"BIDS folder to create: `{root}`  \nResults will go to `{root / 'derivatives'}`. "
+                   "The DICOMs are not copied or moved: sourcedata/ gets links to the subjects you choose.")
+        if " " in str(root):
+            st.warning("The folder path contains a space; ENIGMA QC can't handle that. Renaming folders avoids it.")
+    for label, folder in (("Moon", moon), ("Flower", flower)):
+        if folder:
+            found = api.raw_subjects(folder)
+            if not folder.is_dir():
+                st.error(f"{label} folder not found."); ready = False
+            elif not found:
+                st.error(f"No subject folders inside the {label} folder."); ready = False
+            else:
+                st.write(f"{label}: {len(found)} subject folders found. You choose which to convert on the next steps.")
+    if st.button("Create project", type="primary", disabled=not ready, key="create_dicom"):
+        ok, message = api.create_dicom_project(name.strip(), parent, study.strip(), moon, flower, license_file)
+        _project_created(ok, message, name.strip())
+    if state.project and state.get("created_project") != state.project:
+        st.caption(f"(Project '{state.project}' is still selected from before; create the new one to use it instead.)")
+
+
+def new_bids_project() -> None:
+    name = st.text_input("Project name (letters, digits, _ or -)", key="new_name")
+    cols = st.columns([4, 1])
+    if cols[1].button("Choose folder…", key="pick_bids"):
+        chosen = api.choose_folder_dialog("Choose the BIDS project folder (the one with dataset_description.json)")
+        state.new_bids = chosen
+        state.bids_text = chosen
+    bids = cols[0].text_input("BIDS project folder (or drag the folder here)", value=state.get("bids_text", state.get("new_bids", "")), key="bids_text")
+    cols = st.columns([4, 1])
+    if cols[1].button("Choose file…", key="pick_lic"):
+        chosen = api.choose_file_dialog("Choose your FreeSurfer license.txt")
+        state.new_license = chosen
+        state.license_text = chosen
+    license_file = cols[0].text_input("FreeSurfer license file (license.txt)", value=state.get("license_text", state.get("new_license", "")),
+                                      key="license_text",
+                                      help="Free from https://surfer.nmr.mgh.harvard.edu/registration.html")
+    bids_path = Path(bids.strip().strip("'\"").replace("\\ ", " ")).expanduser() if bids.strip() else None
+    ready = False
+    if bids_path:
+        subjects, problems, notes = api.check_bids_folder(bids_path)
+        for p in problems:
+            st.error(p)
+        for n in notes:
+            st.warning(n)
+        if subjects and not problems:
+            st.success(f"BIDS dataset with {len(subjects)} subjects: " + ", ".join(f"sub-{s}" for s in subjects)
+                       + f"  \nResults will go to `{bids_path / 'derivatives'}` (the data itself is only read).")
+            ready = True
+    lic_path = Path(license_file.strip().strip("'\"")).expanduser() if license_file.strip() else None
+    if lic_path and not (lic_path.is_file() and lic_path.stat().st_size > 0):
+        st.error("License file not found (or empty).")
+    if st.button("Create project", type="primary", disabled=not (ready and name and lic_path and lic_path.is_file())):
+        ok, message = api.create_project(name.strip(), bids_path, lic_path)
+        _project_created(ok, message, name.strip())
+    if state.project and state.get("created_project") != state.project:
+        st.caption(f"(Project '{state.project}' is still selected from before; create the new one to use it instead.)")
+
+
 # ---- 3. BIDS Conversion -----------------------------------------------------------------------------------
+def subject_picker(project) -> None:
+    """Checkboxes per session (with Select all / Deselect all); changes are saved straight away."""
+    st.markdown("#### Subjects to convert")
+    selection = api.conversion_selection(project)
+    chosen = {}
+    for col, (key, (available, selected)) in zip(st.columns(len(selection)), selection.items()):
+        session = api.SESSIONS[key][0]
+        boxes = {s: f"conv_{project.name}_{key}_{s}" for s in available}
+        for s, box in boxes.items():
+            state.setdefault(box, s in selected)
+        with col:
+            st.markdown(f"**{session}** ({api.SESSIONS[key][1]})")
+            if not available:
+                st.caption("No subject folders found in this session's DICOM folder.")
+            buttons = st.columns(2)
+            if buttons[0].button("Select all", key=f"all_{project.name}_{key}", disabled=not available):
+                for box in boxes.values():
+                    state[box] = True
+            if buttons[1].button("Deselect all", key=f"none_{project.name}_{key}", disabled=not available):
+                for box in boxes.values():
+                    state[box] = False
+            with st.container(height=260 if len(available) > 8 else "content"):
+                for s, box in boxes.items():
+                    st.checkbox(s, key=box)
+            chosen[key] = [s for s, box in boxes.items() if state[box]]
+            st.caption(f"{len(chosen[key])} of {len(available)} selected")
+            missing = [s for s in selected if s not in available]
+            if missing:
+                st.warning("Chosen before but no longer in the DICOM folder: " + ", ".join(missing))
+    if not any(chosen.values()):
+        st.warning("Choose at least one subject to convert.")
+    elif any(chosen[key] != [s for s in selection[key][1] if s in selection[key][0]] for key in chosen):
+        ok, message = api.set_conversion_subjects(project, chosen)
+        if not ok:
+            st.error(message)
+    st.caption("Chosen subjects are linked into the BIDS folder's sourcedata/ (no copies). "
+               "Subjects already converted stay in the BIDS folder if you untick them later.")
+
+
+
 def step_bids_conversion() -> None:
     project = api.load_project(state.project)
     status = api.conversion_status(project)
@@ -223,10 +326,8 @@ def step_bids_conversion() -> None:
 
     st.write("Convert selected Moon/Flower DICOM folders into the project BIDS dataset and relabel fieldmaps.")
     conversion = project.config.get("bids_conversion") or {}
-    moon = conversion.get("subjects", {}).get("moon") or []
-    flower = conversion.get("subjects", {}).get("flower") or []
-    st.caption(f"Moon: {', '.join('sub-' + str(s) for s in moon) or 'auto-discover'}  ·  "
-               f"Flower: {', '.join('sub-' + str(s) for s in flower) or 'auto-discover'}")
+    subject_picker(project)
+    status = api.conversion_status(project)
 
     requirements = api.conversion_requirements(project)
     for check in requirements:
@@ -249,7 +350,10 @@ def step_bids_conversion() -> None:
                 st.code(status["log"].read_text(errors="replace")[-12000:] or "No log output.")
     else:
         st.warning("Conversion has not completed successfully yet.")
-        if st.button("Start DICOM conversion", type="primary", disabled=not requirements_ok):
+        if status["pending"] and status["report"].get("conversions"):
+            st.info(f"{len(status['pending'])} chosen subject(s) not converted yet: "
+                    + ", ".join(f"{session} {s}" for session, s in status["pending"]))
+        if st.button("Start DICOM conversion", type="primary", disabled=not (requirements_ok and status["pending"])):
             ok, message = api.start_conversion(project.name)
             (st.success if ok else st.error)(message)
             st.rerun()
