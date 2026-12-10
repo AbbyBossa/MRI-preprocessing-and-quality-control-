@@ -10,6 +10,7 @@ pipeline_api.py (checks, projects, runs, progress), qc_decisions.py (include/exc
 (statistics), results.py (saving). Runs keep going if the browser or this screen is closed.
 """
 
+import re
 import sys
 from pathlib import Path
 
@@ -41,6 +42,16 @@ def go(step: int) -> None:
         qp["project"] = state.project
 
 
+def open_project(name: str, message: str = "") -> None:
+    """Select a project and move on: raw-DICOM projects to BIDS Conversion, BIDS projects to Processing.
+    The message (e.g. 'Project created') is shown at the top of that step."""
+    state.project = name
+    if message:
+        state.flash = message
+    go(3 if api.conversion_status(api.load_project(name))["enabled"] else 4)
+    st.rerun()
+
+
 def nav(next_ok: bool = True, why_not: str = "") -> None:
     """Back / Next buttons at the bottom of every step."""
     st.divider()
@@ -66,6 +77,8 @@ with st.sidebar:
     st.caption("Runs on this computer only. Closing this window doesn't stop a run.")
 
 st.title(f"{state.step}. {STEPS[state.step - 1]}")
+if state.get("flash"):
+    st.success(state.pop("flash"))
 
 
 # ---- 1. Setup check -------------------------------------------------------------------------------
@@ -147,6 +160,8 @@ def step_setup() -> None:
 # ---- 2. Project --------------------------------------------------------------------------------------
 def step_project() -> None:
     projects = api.list_projects()
+    if state.get("removed_message"):
+        st.success(state.pop("removed_message"))
     mode = st.radio("What would you like to do?", ["Open an existing project", "Start a new project"],
                     index=0 if projects else 1, horizontal=True)
     if mode.startswith("Open"):
@@ -162,46 +177,15 @@ def step_project() -> None:
             if subjects:
                 st.write(f"{len(subjects)} subjects: " + ", ".join(f"sub-{s}" for s in subjects))
             if st.button("Use this project", type="primary"):
-                state.project = pick; go(2); st.rerun()
+                open_project(pick)
+            remove_project_box(pick, project)
     else:
         st.write("A project = one study: its BIDS data, its settings, and where its results go.")
-        name = st.text_input("Project name (letters, digits, _ or -)", key="new_name")
-        cols = st.columns([4, 1])
-        if cols[1].button("Choose folder…", key="pick_bids"):
-            chosen = api.choose_folder_dialog("Choose the BIDS project folder (the one with dataset_description.json)")
-            state.new_bids = chosen
-            state.bids_text = chosen
-        bids = cols[0].text_input("BIDS project folder (or drag the folder here)", value=state.get("bids_text", state.get("new_bids", "")), key="bids_text")
-        cols = st.columns([4, 1])
-        if cols[1].button("Choose file…", key="pick_lic"):
-            chosen = api.choose_file_dialog("Choose your FreeSurfer license.txt")
-            state.new_license = chosen
-            state.license_text = chosen
-        license_file = cols[0].text_input("FreeSurfer license file (license.txt)", value=state.get("license_text", state.get("new_license", "")),
-                                          key="license_text",
-                                          help="Free from https://surfer.nmr.mgh.harvard.edu/registration.html")
-        bids_path = Path(bids.strip().strip("'\"").replace("\\ ", " ")).expanduser() if bids.strip() else None
-        ready = False
-        if bids_path:
-            subjects, problems, notes = api.check_bids_folder(bids_path)
-            for p in problems:
-                st.error(p)
-            for n in notes:
-                st.warning(n)
-            if subjects and not problems:
-                st.success(f"BIDS dataset with {len(subjects)} subjects: " + ", ".join(f"sub-{s}" for s in subjects)
-                           + f"  \nResults will go to `{bids_path / 'derivatives'}` (the data itself is only read).")
-                ready = True
-        lic_path = Path(license_file.strip().strip("'\"")).expanduser() if license_file.strip() else None
-        if lic_path and not (lic_path.is_file() and lic_path.stat().st_size > 0):
-            st.error("License file not found (or empty).")
-        if st.button("Create project", type="primary", disabled=not (ready and name and lic_path and lic_path.is_file())):
-            ok, message = api.create_project(name.strip(), bids_path, lic_path)
-            (st.success if ok else st.error)(message)
-            if ok:
-                state.project = state.created_project = name.strip(); go(2); st.rerun()
-        if state.project and state.get("created_project") != state.project:
-            st.caption(f"(Project '{state.project}' is still selected from before; create the new one to use it instead.)")
+        kind = st.radio("Your data", ["My data is already BIDS", "Start from raw DICOMs"], horizontal=True, key="new_kind")
+        if kind.startswith("Start"):
+            new_dicom_project()
+        else:
+            new_bids_project()
     if state.project:
         st.info(f"Current project: **{state.project}**")
     # In "new project" mode, Next waits until the new project exists, so a previously opened
@@ -211,7 +195,328 @@ def step_project() -> None:
         "Create the new project first" if new_mode_unfinished else "Open or create a project first")
 
 
+def remove_project_box(pick: str, project) -> None:
+    """'Remove project…' for the selected project, with a confirmation that says what is (not) deleted."""
+    st.divider()
+    running = api.run_alive(api.run_record(pick))
+    if state.get("confirm_remove") != pick:
+        if st.button("Remove project…", key="remove_project", disabled=running):
+            state.confirm_remove = pick; st.rerun()
+        st.caption("Removes the selected project from this list, e.g. a test or a study you won't continue. "
+                   "Your data and results are not deleted." if not running else
+                   f"'{pick}' is running right now, so it can't be removed. Stop the run on the Processing step first.")
+        return
+    with st.container(border=True):
+        st.markdown(f"**Remove \"{pick}\" from this list?**")
+        st.write("This only removes the project from this app. Nothing below is deleted:")
+        st.markdown(f"- BIDS folder: `{project.bids_dir}` stays\n- Results and logs: `{project.output_root}` stay")
+        st.caption(f"The project's settings are moved to `projects/.removed/`, so it can be restored later "
+                   f"by moving its folder back into `projects/`.")
+        cols = st.columns([1, 1, 3])
+        if cols[0].button(f"Remove \"{pick}\"", key="remove_confirm"):
+            ok, message = api.remove_project(pick)
+            state.confirm_remove = None
+            if ok:
+                state.removed_message = message
+                if state.project == pick:
+                    state.project = None
+            else:
+                st.error(message); return
+            st.rerun()
+        if cols[1].button("Cancel", key="remove_cancel"):
+            state.confirm_remove = None; st.rerun()
+
+
+def _clean(text: str) -> Path | None:
+    text = text.strip().strip("'\"").replace("\\ ", " ")
+    return Path(text).expanduser() if text else None
+
+
+def path_field(label: str, key: str, prompt: str, file: bool = False, help: str | None = None,
+               start_in: Path | None = None, placeholder: str | None = None, disabled: bool = False) -> Path | None:
+    """A text box for a path with a 'Choose…' button that opens the Mac's file/folder window."""
+    cols = st.columns([4, 1])
+    if cols[1].button("Choose file…" if file else "Choose folder…", key=f"pick_{key}", disabled=disabled):
+        chosen = api.choose_file_dialog(prompt) if file else api.choose_folder_dialog(prompt, start_in)
+        if chosen:
+            state[key] = chosen
+    return _clean(cols[0].text_input(label, key=key, help=help, placeholder=placeholder, disabled=disabled))
+
+
+def _desktop() -> Path:
+    desktop = Path.home() / "Desktop"
+    return desktop if desktop.is_dir() else Path.home()
+
+
+def project_name_field() -> str:
+    return st.text_input("Project name: shown in this app's project list (letters, digits, _ or -)", key="new_name",
+                         placeholder="MoonFlower").strip()
+
+
+def license_field() -> Path | None:
+    """FreeSurfer license, same field in both new-project forms. Shows a problem if the file isn't usable."""
+    path = path_field("FreeSurfer license file (license.txt)", "new_license_path", "Choose your FreeSurfer license.txt",
+                      file=True, placeholder="(not chosen)",
+                      help="Free from https://surfer.nmr.mgh.harvard.edu/registration.html")
+    if path and not (path.is_file() and path.stat().st_size > 0):
+        st.error("License file not found (or empty).")
+        return None
+    return path
+
+
+def _project_created(ok: bool, message: str, name: str) -> None:
+    (st.success if ok else st.error)(message)
+    if ok:
+        state.created_project = name
+        open_project(name, message)
+
+
+def new_dicom_project() -> None:
+    """Raw DICOMs: make <parent>/bids_project (dcm2bids_scaffold) and a project that converts into it."""
+    name = project_name_field()
+    desktop = _desktop()
+
+    where = st.radio("Where should the study go? (`bids_project` is created inside the parent folder)",
+                     ["A) Type a parent folder name", "B) Choose a parent folder"], horizontal=True, key="dicom_where")
+    use_a = where.startswith("A")
+    state["dicom_location" if use_a else "dicom_folder_name"] = ""   # the unused option is cleared and locked
+    folder_name = st.text_input(f"A) Parent folder name: it is created on your {desktop.name}",
+                                key="dicom_folder_name", placeholder="BIDS_MoonFlower", disabled=not use_a).strip()
+    chosen = path_field("B) Parent folder anywhere (the window opens on your Desktop; New Folder makes a new one)",
+                        "dicom_location", "Choose the parent folder for bids_project", start_in=desktop,
+                        placeholder="(not chosen)", disabled=use_a)
+    parent = None
+    if folder_name:
+        if api.valid_name(folder_name):
+            parent = desktop / folder_name
+        else:
+            st.error("Use only letters, digits, _ and - in the parent folder name (no spaces or slashes).")
+    elif chosen:
+        if chosen.is_dir() or chosen.parent.is_dir():
+            parent = chosen
+        else:
+            st.error(f"Folder not found, and the folder it would go in doesn't exist either: {chosen}")
+    moon = path_field("Moon (MoonReward) DICOM folder: one folder per subject", "dicom_moon",
+                      "Choose the Moon DICOM folder (one folder per subject)",
+                      start_in=desktop, placeholder="(not chosen)")
+    flower = path_field("Flower (FlowerThreat) DICOM folder: one folder per subject", "dicom_flower",
+                        "Choose the Flower DICOM folder (one folder per subject)",
+                      start_in=desktop, placeholder="(not chosen)")
+    license_file = license_field()
+
+    ready = bool(name and parent and moon and flower and license_file)
+    if parent and api.dicom_project_root(parent).is_dir() and any(api.dicom_project_root(parent).iterdir()):
+        st.error(f"`{api.dicom_project_root(parent)}` already exists and has files in it. Choose another parent "
+                 "folder name, or if it's already a BIDS dataset, use 'My data is already BIDS'.")
+        ready = False
+    elif parent:
+        root = api.dicom_project_root(parent)
+        st.info(f"Will create: `{root}`"
+                + ("" if parent.is_dir() else f"  \n(`{parent.name}` is new and will be created in `{parent.parent}`)")
+                + f"  \nResults will go to `{root / 'derivatives'}`. The DICOMs are not copied or moved: "
+                "sourcedata/ gets links to the subjects you choose.")
+        if " " in str(root):
+            st.warning("The folder path contains a space; ENIGMA QC can't handle that. Renaming folders avoids it.")
+    for label, folder in (("Moon", moon), ("Flower", flower)):
+        if folder:
+            found = api.raw_subjects(folder)
+            if not folder.is_dir():
+                st.error(f"{label} folder not found."); ready = False
+            elif not found:
+                st.error(f"No subject folders inside the {label} folder."); ready = False
+            else:
+                st.write(f"{label}: {len(found)} subject folders found. You choose which to convert on the next steps.")
+    if st.button("Create project", type="primary", disabled=not ready, key="create_dicom"):
+        ok, message = api.create_dicom_project(name, parent, moon, flower, license_file)
+        _project_created(ok, message, name)
+    if state.project and state.get("created_project") != state.project:
+        st.caption(f"(Project '{state.project}' is still selected from before; create the new one to use it instead.)")
+
+
+def new_bids_project() -> None:
+    """Existing BIDS data: the project only reads it; results go to <bids>/derivatives."""
+    name = project_name_field()
+    bids_path = path_field("BIDS project folder: your existing bids_project (has dataset_description.json and sub-* folders)",
+                           "new_bids_path", "Choose the BIDS project folder (the one with dataset_description.json)",
+                           start_in=_desktop(), placeholder="(not chosen)")
+    license_file = license_field()
+
+    ready = False
+    if bids_path:
+        subjects, problems, notes = api.check_bids_folder(bids_path)
+        for p in problems:
+            st.error(p)
+        for n in notes:
+            st.warning(n)
+        if subjects and not problems:
+            st.info(f"Will use: `{bids_path}` ({len(subjects)} subjects: " + ", ".join(f"sub-{s}" for s in subjects)
+                    + f")  \nResults will go to `{bids_path / 'derivatives'}`. The data itself is only read, never changed.")
+            ready = True
+    if st.button("Create project", type="primary", disabled=not (ready and name and license_file), key="create_bids"):
+        ok, message = api.create_project(name, bids_path, license_file)
+        _project_created(ok, message, name)
+    if state.project and state.get("created_project") != state.project:
+        st.caption(f"(Project '{state.project}' is still selected from before; create the new one to use it instead.)")
+
+
 # ---- 3. BIDS Conversion -----------------------------------------------------------------------------------
+_ANSI = re.compile(r"\x1b\[[0-9;]*m")
+
+
+def log_box(text: str, height: int = 320) -> None:
+    """Log text in a fixed-height box that scrolls up/down and wraps long lines (no sideways scrolling).
+    Terminal colour codes are removed."""
+    st.code(_ANSI.sub("", text).strip() or "(empty)", language=None, wrap_lines=True, height=height)
+
+
+def _subject_order(subject: str) -> tuple:
+    """Sort 9 before 10 (numbers as numbers), then by text."""
+    return (0, int(subject), "") if str(subject).isdigit() else (1, 0, str(subject))
+
+
+def _result_cell(c: dict | None) -> str:
+    if c is None:
+        return "–"
+    minutes = f"{float(c.get('elapsed_seconds') or 0) / 60:.1f} min"
+    return f"✅ {minutes}" if c.get("success") else f"❌ failed (exit {c.get('returncode')})"
+
+
+def _table(rows: list[dict]) -> None:
+    """Fixed-height table: grows with the rows up to ~8, then scrolls."""
+    st.dataframe(pd.DataFrame(rows), hide_index=True, width="stretch", height=min(38 + 35 * max(len(rows), 1), 320))
+
+
+def _by_subject_or_session(key: str, sessions: list[str], subjects: list[str], cells: dict, column: str) -> None:
+    """Radio 'By subject' (one row per subject, a column per session) or 'By session' (one table per
+    session, side by side). cells maps (session, subject) -> text."""
+    view = st.radio("Show", ["By subject", "By session"], horizontal=True, key=key, label_visibility="collapsed")
+    if view == "By subject":
+        _table([{"Subject": f"sub-{s}", **{name: cells.get((name, s), "–") for name in sessions}} for s in subjects])
+        return
+    for col, name in zip(st.columns(len(sessions)), sessions):
+        with col:
+            st.markdown(f"**{name}**")
+            _table([{"Subject": f"sub-{s}", column: cells[(name, s)]} for s in subjects if (name, s) in cells])
+
+
+def conversion_summary(report: dict, log_text: str, open_failures: bool = False) -> None:
+    """Results (by subject or by session, scrollable), then one expandable Output section with tabs:
+    fieldmap relabeling, each subject's dcm2bids output (pick one), and the full log."""
+    conversions = report.get("conversions") or []
+    sessions = sorted({c.get("session", "") for c in conversions}, key=lambda x: (x != "Moon", x))
+    failed = [c for c in conversions if not c.get("success")]
+
+    if conversions:
+        counts = [f"{name}: {sum(1 for c in conversions if c.get('session') == name and c.get('success'))} converted"
+                  for name in sessions]
+        with st.expander(f"{'❌' if failed else '✅'} Results: " + " · ".join(counts)
+                         + (f" · {len(failed)} failed" if failed else " · none failed"), expanded=True):
+            by_key = {(c.get("session"), str(c.get("subject"))): _result_cell(c) for c in conversions}
+            subjects = sorted({str(c.get("subject")) for c in conversions}, key=_subject_order)
+            _by_subject_or_session("conversion_view", sessions, subjects, by_key, "Result")
+            st.caption("✅ shows how long that session took; – means not converted.")
+
+    fieldmap_rows, flagged, fieldmap_crashed = [], 0, False
+    if report.get("conversion_success"):
+        fieldmap_crashed = not report.get("fieldmap_success")
+        fieldmap_rows = [] if fieldmap_crashed else api.fieldmap_summary(log_text, conversions)
+        flagged = sum(r["Check"] != "✅" for r in fieldmap_rows)
+    if not (conversions or log_text.strip()):
+        return
+    needs_look = bool(failed or flagged or fieldmap_crashed)
+    title = ("⚠️ Output: some items need a look" if needs_look else "Output") + \
+            ": fieldmap relabeling, dcm2bids output per subject, full log"
+    with st.expander(title, expanded=open_failures or needs_look):
+        tabs = st.tabs(["Fieldmaps" + (" ⚠️" if flagged or fieldmap_crashed else ""),
+                        "dcm2bids output" + (" ❌" if failed else ""), "Full log"])
+        with tabs[0]:
+            if fieldmap_crashed:
+                st.error(f"❌ Fieldmap relabeling failed: {report.get('fieldmap_error') or 'see the Full log tab'}")
+            elif fieldmap_rows:
+                st.write(f"{'⚠️' if flagged else '✅'} Fieldmaps relabeled (rest / reward / threat) and IntendedFor added: "
+                         f"{len(fieldmap_rows)} session(s)" + (f", {flagged} need a look" if flagged else ""))
+                st.caption("acq-rest fieldmaps point to the rest scan, the others to that session's reward or threat "
+                           "scan. AP+PA = both phase-encoding directions.")
+                cells = {(r["Session"], r["Subject"][4:]):
+                         (f"✅ {r['Fieldmaps relabeled']}" if r["Check"] == "✅" else f"{r['Check']}  ({r['Fieldmaps relabeled']})")
+                         for r in fieldmap_rows}
+                flagged_subjects = {r["Subject"][4:] for r in fieldmap_rows if r["Check"] != "✅"}
+                subjects = sorted({r["Subject"][4:] for r in fieldmap_rows},
+                                  key=lambda x: (x not in flagged_subjects, _subject_order(x)))
+                _by_subject_or_session("fieldmap_view", sessions, subjects, cells, "Fieldmaps relabeled")
+            else:
+                st.caption("Fieldmaps are relabeled after every chosen subject converts successfully.")
+        with tabs[1]:
+            if conversions:
+                per_subject: dict[str, dict[str, dict]] = {}
+                for c in conversions:
+                    per_subject.setdefault(str(c.get("subject")), {})[c.get("session", "")] = c
+                has_failure = {s: any(not c.get("success") for c in runs.values()) for s, runs in per_subject.items()}
+                subjects = sorted(per_subject, key=lambda s: (not has_failure[s], _subject_order(s)))
+                cols = st.columns([3, 2])
+                subject = cols[0].selectbox("Subject (type to search)", subjects, key="conversion_output_subject",
+                                            format_func=lambda s: f"{'❌' if has_failure[s] else '✅'} sub-{s}",
+                                            help="Subjects with a failed conversion are listed first.")
+                runs = per_subject[subject]
+                session_names = sorted(runs, key=lambda x: (x != "Moon", x))
+                session = cols[1].selectbox("Session", session_names, key=f"conversion_output_session_{subject}",
+                                            format_func=lambda x: f"{'✅' if runs[x].get('success') else '❌'} {x}")
+                c = runs[session]
+                st.caption(f"DICOM folder: {c.get('subject_dir', '')}")
+                log_box("\n".join(part for part in (c.get("stdout", ""), c.get("stderr", "")) if part.strip()))
+            else:
+                st.caption("No subject was converted in the last attempt; see the Full log tab.")
+        with tabs[2]:
+            log_box(log_text or "No log output.")
+
+
+def subject_picker(project, converted: set[tuple[str, str]]) -> None:
+    """Per session, a bordered box: count, Select all / Deselect all, and a 4-across grid of checkboxes
+    (numeric order; already converted subjects marked). Changes are saved straight away."""
+    st.markdown("#### 2. Subjects to convert")
+    st.caption("Tick the subjects to convert for each session. Chosen subjects are linked into the BIDS folder's "
+               "sourcedata/ (no copies). ✓ = already converted; unticking it later keeps its BIDS files.")
+    selection = api.conversion_selection(project)
+    chosen = {}
+    for col, (key, (available, selected)) in zip(st.columns(len(selection)), selection.items()):
+        session = api.SESSIONS[key][0]
+        subjects = sorted(available, key=_subject_order)
+        boxes = {s: f"conv_{project.name}_{key}_{s}" for s in subjects}
+        for s, box in boxes.items():
+            state.setdefault(box, s in selected)
+        with col, st.container(border=True):
+            count = sum(bool(state[box]) for box in boxes.values())
+            st.markdown(f"**{session}** ({api.SESSIONS[key][1]}): {count} of {len(subjects)} selected")
+            if not subjects:
+                st.caption("No subject folders found in this session's DICOM folder.")
+            buttons = st.columns(2)
+            if buttons[0].button("Select all", key=f"all_{project.name}_{key}", disabled=not subjects, width="stretch"):
+                for box in boxes.values():
+                    state[box] = True
+                st.rerun()
+            if buttons[1].button("Deselect all", key=f"none_{project.name}_{key}", disabled=not subjects, width="stretch"):
+                for box in boxes.values():
+                    state[box] = False
+                st.rerun()
+            with st.container(height=220 if len(subjects) > 16 else "content", border=False):
+                grid = st.columns(4)
+                for i, (s, box) in enumerate(boxes.items()):
+                    done = (session, s) in converted
+                    grid[i % 4].checkbox(f"{s} ✓" if done else s, key=box,
+                                         help="Already converted" if done else None)
+            chosen[key] = [s for s, box in boxes.items() if state[box]]
+            missing = [s for s in selected if s not in available]
+            if missing:
+                st.warning("Chosen before but no longer in the DICOM folder: " + ", ".join(missing))
+    if not any(chosen.values()):
+        st.warning("Choose at least one subject to convert.")
+    elif any(sorted(chosen[key], key=_subject_order) != sorted([s for s in selection[key][1] if s in selection[key][0]],
+                                                               key=_subject_order) for key in chosen):
+        ok, message = api.set_conversion_subjects(project, chosen)
+        if not ok:
+            st.error(message)
+
+
 def step_bids_conversion() -> None:
     project = api.load_project(state.project)
     status = api.conversion_status(project)
@@ -221,13 +526,34 @@ def step_bids_conversion() -> None:
         nav(True)
         return
 
-    st.write("Convert selected Moon/Flower DICOM folders into the project BIDS dataset and relabel fieldmaps.")
+    st.write("Convert the chosen Moon/Flower DICOM folders into this project's BIDS dataset and relabel fieldmaps.")
     conversion = project.config.get("bids_conversion") or {}
-    moon = conversion.get("subjects", {}).get("moon") or []
-    flower = conversion.get("subjects", {}).get("flower") or []
-    st.caption(f"Moon: {', '.join('sub-' + str(s) for s in moon) or 'auto-discover'}  ·  "
-               f"Flower: {', '.join('sub-' + str(s) for s in flower) or 'auto-discover'}")
 
+    mapping, _ = api.resolve_mapping_config(project)  # problems are shown in the checks below
+    st.markdown("#### 1. Sequence mapping")
+    st.caption("The mapping tells dcm2bids which DICOM series is T1w, rest, reward, threat or a fieldmap. "
+               "Most projects use the shared one; choose a project mapping only if this study's scan names differ.")
+    st.write("Shared default:" if not (conversion.get("mapping_config") or "") else "Project mapping:")
+    st.code(str(mapping), language=None)
+    mapping_cols = st.columns([1, 1, 2])
+    if mapping_cols[0].button("Use shared mapping"):
+        state.flash = api.use_shared_mapping(project)
+        st.rerun()
+    if mapping_cols[1].button("Choose project mapping"):
+        chosen = api.choose_file_dialog("Choose a dcm2bids mapping JSON")
+        if chosen:
+            ok, message = api.set_project_mapping(project, Path(chosen))
+            if ok:
+                state.flash = message
+                st.rerun()
+            st.error(message)
+
+    converted = {(c.get("session"), str(c.get("subject"))) for c in status["report"].get("conversions") or []
+                 if c.get("success")}
+    subject_picker(project, converted)
+    status = api.conversion_status(project)
+
+    st.markdown("#### 3. Convert")
     requirements = api.conversion_requirements(project)
     for check in requirements:
         icon = "✅" if check.ok else "❌"
@@ -237,38 +563,33 @@ def step_bids_conversion() -> None:
 
     requirements_ok = all(check.ok for check in requirements)
 
+    log_text = status["log"].read_text(errors="replace") if status["log"].is_file() else ""
     if status["done"]:
-        report = status["report"]
-        if report.get("success"):
-            st.success("DICOM conversion completed successfully. Processing can continue.")
-        else:
-            st.error("Conversion did not complete successfully.")
-        if status["log"].is_file():
-            with st.expander("Conversion report and log"):
-                st.json(report)
-                st.code(status["log"].read_text(errors="replace")[-12000:] or "No log output.")
+        st.success("DICOM conversion completed successfully. Processing can continue.")
+        conversion_summary(status["report"], log_text)
+    elif status["running"]:
+        st.info("⏳ Conversion is running. This can take several minutes per subject; "
+                "click Refresh to see how it's going.")
+        if st.button("Refresh", key="conversion_refresh"):
+            st.rerun()
+        st.markdown("**Log so far** (newest at the bottom)")
+        log_box(log_text or "No log output yet.")
     else:
-        st.warning("Conversion has not completed successfully yet.")
-        if st.button("Start DICOM conversion", type="primary", disabled=not requirements_ok):
+        if log_text.strip() or status["report"]:
+            st.error("The last conversion attempt did not finish. Its results and log are below; "
+                     "fix the problem they name, then start the conversion again.")
+            conversion_summary(status["report"], log_text, open_failures=True)
+        else:
+            st.warning("Conversion has not run yet.")
+        if status["pending"] and status["report"].get("conversions"):
+            st.info(f"{len(status['pending'])} chosen subject(s) not converted yet: "
+                    + ", ".join(f"{session} {s}" for session, s in status["pending"]))
+        if st.button("Start DICOM conversion", type="primary", disabled=not (requirements_ok and status["pending"])):
             ok, message = api.start_conversion(project.name)
-            (st.success if ok else st.error)(message)
-            st.rerun()
-
-    mapping, _ = api.resolve_mapping_config(project)  # problems already shown in the checks above
-    st.markdown("#### Sequence mapping")
-    st.write("Shared default:" if not (conversion.get("mapping_config") or "") else "Project mapping:")
-    st.code(str(mapping))
-
-    mapping_cols = st.columns([1, 1, 2])
-    if mapping_cols[0].button("Use shared mapping"):
-        st.success(api.use_shared_mapping(project))
-        st.rerun()
-    if mapping_cols[1].button("Choose project mapping"):
-        chosen = api.choose_file_dialog("Choose a dcm2bids mapping JSON")
-        if chosen:
-            ok, message = api.set_project_mapping(project, Path(chosen))
-            (st.success if ok else st.error)(message)
-            st.rerun()
+            if ok:
+                state.flash = "Conversion started. " + message
+                st.rerun()
+            st.error(message)
 
     nav(status["done"] and status["report"].get("success", False),
         "Complete conversion successfully before Processing")

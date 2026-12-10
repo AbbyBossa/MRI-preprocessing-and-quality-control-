@@ -219,9 +219,9 @@ CONVERSION_ENABLED = str(CONVERSION.get("enabled", False)).lower() in ("true", "
 if CONVERSION_ENABLED:
     raw_subjects = set()
     for key, source_key in (("moon", "moon_source"), ("flower", "flower_source")):
-        selected = [str(s).removeprefix("sub-") for s in (CONVERSION.get("subjects", {}).get(key) or [])]
-        if selected:
-            raw_subjects.update(selected)
+        listed = (CONVERSION.get("subjects") or {}).get(key)   # not listed = all found; [] = none
+        if listed is not None:
+            raw_subjects.update(str(s).removeprefix("sub-") for s in listed)
         else:
             source = Path(str(CONVERSION.get(source_key) or "")).expanduser()
             raw_subjects.update(p.name.removeprefix("sub-") for p in source.glob("sub-*") if p.is_dir())
@@ -274,6 +274,24 @@ RECON_DONE = f"{FMRIPREP_FS_DIR}/sub-{{subject}}/scripts/recon-all.done"
 FREESURFER_OK = f"{LOG_DIR}/fmriprep/sub-{{subject}}.freesurfer_ok"
 FSAVERAGE_MARKER = f"{FMRIPREP_FS_DIR}/fsaverage/surf/lh.white"
 CONVERSION_MARKER = f"{LOG_DIR}/bids_conversion/all.done"
+def find_dcm2bids(configured: str) -> str:
+    """bids_conversion.dcm2bids if set; otherwise the 'dcm2bids' conda environment made by
+    'Set up BIDS converter' (next to this run's own environment, or in ~/.conda/envs)."""
+    if configured:
+        return str(Path(configured).expanduser())
+    for env in (Path(sys.prefix).parent / "dcm2bids", Path.home() / ".conda" / "envs" / "dcm2bids"):
+        if (env / "bin" / "dcm2bids").is_file():
+            return str(env / "bin" / "dcm2bids")
+    return ""
+
+
+DCM2BIDS = find_dcm2bids(str(CONVERSION.get("dcm2bids") or "").strip()) if CONVERSION_ENABLED else ""
+if CONVERSION_ENABLED and not DCM2BIDS:
+    raise WorkflowError(
+        "DICOM conversion is turned on but dcm2bids was not found. Install it with 'Set up BIDS converter' "
+        "on the GUI's Setup check step (or bash tools/setup.sh), or set bids_conversion.dcm2bids in "
+        f"{CONFIG_FILE} to the dcm2bids program."
+    )
 CONVERSION_WRAPPER = str(Path(workflow.basedir).parent.parent / "bids_pipeline" / "convert_dicom_to_bids.py")
 
 # Only subjects that already finished fMRIPrep and still have a work folder can be
