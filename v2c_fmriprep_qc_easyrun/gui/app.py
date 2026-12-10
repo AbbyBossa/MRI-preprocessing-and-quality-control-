@@ -470,44 +470,51 @@ def conversion_summary(report: dict, log_text: str, open_failures: bool = False)
             log_box(log_text or "No log output.")
 
 
-def subject_picker(project) -> None:
-    """Checkboxes per session (with Select all / Deselect all); changes are saved straight away."""
-    st.markdown("#### Subjects to convert")
+def subject_picker(project, converted: set[tuple[str, str]]) -> None:
+    """Per session, a bordered box: count, Select all / Deselect all, and a 4-across grid of checkboxes
+    (numeric order; already converted subjects marked). Changes are saved straight away."""
+    st.markdown("#### 2. Subjects to convert")
+    st.caption("Tick the subjects to convert for each session. Chosen subjects are linked into the BIDS folder's "
+               "sourcedata/ (no copies). ✓ = already converted; unticking it later keeps its BIDS files.")
     selection = api.conversion_selection(project)
     chosen = {}
     for col, (key, (available, selected)) in zip(st.columns(len(selection)), selection.items()):
         session = api.SESSIONS[key][0]
-        boxes = {s: f"conv_{project.name}_{key}_{s}" for s in available}
+        subjects = sorted(available, key=_subject_order)
+        boxes = {s: f"conv_{project.name}_{key}_{s}" for s in subjects}
         for s, box in boxes.items():
             state.setdefault(box, s in selected)
-        with col:
-            st.markdown(f"**{session}** ({api.SESSIONS[key][1]})")
-            if not available:
+        with col, st.container(border=True):
+            count = sum(bool(state[box]) for box in boxes.values())
+            st.markdown(f"**{session}** ({api.SESSIONS[key][1]}): {count} of {len(subjects)} selected")
+            if not subjects:
                 st.caption("No subject folders found in this session's DICOM folder.")
             buttons = st.columns(2)
-            if buttons[0].button("Select all", key=f"all_{project.name}_{key}", disabled=not available):
+            if buttons[0].button("Select all", key=f"all_{project.name}_{key}", disabled=not subjects, width="stretch"):
                 for box in boxes.values():
                     state[box] = True
-            if buttons[1].button("Deselect all", key=f"none_{project.name}_{key}", disabled=not available):
+                st.rerun()
+            if buttons[1].button("Deselect all", key=f"none_{project.name}_{key}", disabled=not subjects, width="stretch"):
                 for box in boxes.values():
                     state[box] = False
-            with st.container(height=260 if len(available) > 8 else "content"):
-                for s, box in boxes.items():
-                    st.checkbox(s, key=box)
+                st.rerun()
+            with st.container(height=220 if len(subjects) > 16 else "content", border=False):
+                grid = st.columns(4)
+                for i, (s, box) in enumerate(boxes.items()):
+                    done = (session, s) in converted
+                    grid[i % 4].checkbox(f"{s} ✓" if done else s, key=box,
+                                         help="Already converted" if done else None)
             chosen[key] = [s for s, box in boxes.items() if state[box]]
-            st.caption(f"{len(chosen[key])} of {len(available)} selected")
             missing = [s for s in selected if s not in available]
             if missing:
                 st.warning("Chosen before but no longer in the DICOM folder: " + ", ".join(missing))
     if not any(chosen.values()):
         st.warning("Choose at least one subject to convert.")
-    elif any(chosen[key] != [s for s in selection[key][1] if s in selection[key][0]] for key in chosen):
+    elif any(sorted(chosen[key], key=_subject_order) != sorted([s for s in selection[key][1] if s in selection[key][0]],
+                                                               key=_subject_order) for key in chosen):
         ok, message = api.set_conversion_subjects(project, chosen)
         if not ok:
             st.error(message)
-    st.caption("Chosen subjects are linked into the BIDS folder's sourcedata/ (no copies). "
-               "Subjects already converted stay in the BIDS folder if you untick them later.")
-
 
 
 def step_bids_conversion() -> None:
@@ -519,11 +526,34 @@ def step_bids_conversion() -> None:
         nav(True)
         return
 
-    st.write("Convert selected Moon/Flower DICOM folders into the project BIDS dataset and relabel fieldmaps.")
+    st.write("Convert the chosen Moon/Flower DICOM folders into this project's BIDS dataset and relabel fieldmaps.")
     conversion = project.config.get("bids_conversion") or {}
-    subject_picker(project)
+
+    mapping, _ = api.resolve_mapping_config(project)  # problems are shown in the checks below
+    st.markdown("#### 1. Sequence mapping")
+    st.caption("The mapping tells dcm2bids which DICOM series is T1w, rest, reward, threat or a fieldmap. "
+               "Most projects use the shared one; choose a project mapping only if this study's scan names differ.")
+    st.write("Shared default:" if not (conversion.get("mapping_config") or "") else "Project mapping:")
+    st.code(str(mapping), language=None)
+    mapping_cols = st.columns([1, 1, 2])
+    if mapping_cols[0].button("Use shared mapping"):
+        state.flash = api.use_shared_mapping(project)
+        st.rerun()
+    if mapping_cols[1].button("Choose project mapping"):
+        chosen = api.choose_file_dialog("Choose a dcm2bids mapping JSON")
+        if chosen:
+            ok, message = api.set_project_mapping(project, Path(chosen))
+            if ok:
+                state.flash = message
+                st.rerun()
+            st.error(message)
+
+    converted = {(c.get("session"), str(c.get("subject"))) for c in status["report"].get("conversions") or []
+                 if c.get("success")}
+    subject_picker(project, converted)
     status = api.conversion_status(project)
 
+    st.markdown("#### 3. Convert")
     requirements = api.conversion_requirements(project)
     for check in requirements:
         icon = "✅" if check.ok else "❌"
@@ -560,22 +590,6 @@ def step_bids_conversion() -> None:
                 state.flash = "Conversion started. " + message
                 st.rerun()
             st.error(message)
-
-    mapping, _ = api.resolve_mapping_config(project)  # problems already shown in the checks above
-    st.markdown("#### Sequence mapping")
-    st.write("Shared default:" if not (conversion.get("mapping_config") or "") else "Project mapping:")
-    st.code(str(mapping))
-
-    mapping_cols = st.columns([1, 1, 2])
-    if mapping_cols[0].button("Use shared mapping"):
-        st.success(api.use_shared_mapping(project))
-        st.rerun()
-    if mapping_cols[1].button("Choose project mapping"):
-        chosen = api.choose_file_dialog("Choose a dcm2bids mapping JSON")
-        if chosen:
-            ok, message = api.set_project_mapping(project, Path(chosen))
-            (st.success if ok else st.error)(message)
-            st.rerun()
 
     nav(status["done"] and status["report"].get("success", False),
         "Complete conversion successfully before Processing")
