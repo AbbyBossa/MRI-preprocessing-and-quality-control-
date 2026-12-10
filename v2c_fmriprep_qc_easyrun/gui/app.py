@@ -184,14 +184,15 @@ def _clean(text: str) -> Path | None:
     return Path(text).expanduser() if text else None
 
 
-def path_field(label: str, key: str, prompt: str, file: bool = False, help: str | None = None) -> Path | None:
+def path_field(label: str, key: str, prompt: str, file: bool = False, help: str | None = None,
+               start_in: Path | None = None, placeholder: str | None = None) -> Path | None:
     """A text box for a path with a 'Choose…' button that opens the Mac's file/folder window."""
     cols = st.columns([4, 1])
     if cols[1].button("Choose file…" if file else "Choose folder…", key=f"pick_{key}"):
-        chosen = (api.choose_file_dialog if file else api.choose_folder_dialog)(prompt)
+        chosen = api.choose_file_dialog(prompt) if file else api.choose_folder_dialog(prompt, start_in)
         if chosen:
             state[key] = chosen
-    return _clean(cols[0].text_input(label, key=key, help=help))
+    return _clean(cols[0].text_input(label, key=key, help=help, placeholder=placeholder))
 
 
 def _project_created(ok: bool, message: str, name: str) -> None:
@@ -202,24 +203,31 @@ def _project_created(ok: bool, message: str, name: str) -> None:
 
 def new_dicom_project() -> None:
     """Raw DICOMs: make <parent>/bids_project (dcm2bids_scaffold) and a project that converts into it."""
-    name = st.text_input("Project name (letters, digits, _ or -)", key="new_name")
+    name = st.text_input("Project name: shown in this app's project list (letters, digits, _ or -)", key="new_name",
+                         placeholder="MoonFlower")
     desktop = Path.home() / "Desktop"
-    state.setdefault("dicom_location", str(desktop if desktop.is_dir() else Path.home()))
-    cols = st.columns([2, 3])
-    with cols[0]:
-        folder_name = st.text_input("Parent folder name (letters, digits, _ or -)", key="dicom_folder_name",
-                                    placeholder="BIDS_MoonFlower")
-    with cols[1]:
-        location = path_field("Location (where the parent folder is created)", "dicom_location",
-                              "Choose where to create the parent folder")
-    folder_name = folder_name.strip()
-    parent = location / folder_name if (location and folder_name) else None
-    if folder_name and not api.valid_name(folder_name):
-        st.error("Use only letters, digits, _ and - in the parent folder name (no spaces or slashes).")
-        parent = None
-    if location and not location.is_dir():
-        st.error(f"Location not found: {location}")
-        parent = None
+    desktop = desktop if desktop.is_dir() else Path.home()
+
+    st.markdown("**Where should the study go?** Use **one** of these. "
+                "`bids_project` is created inside the parent folder.")
+    folder_name = st.text_input(f"A) Type a parent folder name: it is created on your {desktop.name}",
+                                key="dicom_folder_name", placeholder="BIDS_MoonFlower").strip()
+    chosen = path_field("B) …or choose a parent folder anywhere (the window opens on your Desktop; "
+                        "New Folder makes a new one)", "dicom_location",
+                        "Choose the parent folder for bids_project", start_in=desktop, placeholder="(not chosen)")
+    parent = None
+    if folder_name and chosen:
+        st.warning("Both A and B are filled in. Clear one of them, so it's clear where the study goes.")
+    elif folder_name:
+        if api.valid_name(folder_name):
+            parent = desktop / folder_name
+        else:
+            st.error("Use only letters, digits, _ and - in the parent folder name (no spaces or slashes).")
+    elif chosen:
+        if chosen.is_dir() or chosen.parent.is_dir():
+            parent = chosen
+        else:
+            st.error(f"Folder not found, and the folder it would go in doesn't exist either: {chosen}")
     moon = path_field("Moon (MoonReward) DICOM folder: one folder per subject", "dicom_moon",
                       "Choose the Moon DICOM folder (one folder per subject)")
     flower = path_field("Flower (FlowerThreat) DICOM folder: one folder per subject", "dicom_flower",
@@ -235,7 +243,7 @@ def new_dicom_project() -> None:
     elif parent:
         root = api.dicom_project_root(parent)
         st.info(f"Will create: `{root}`"
-                + ("" if parent.is_dir() else f"  \n(`{folder_name}` is new and will be created in `{location}`)")
+                + ("" if parent.is_dir() else f"  \n(`{parent.name}` is new and will be created in `{parent.parent}`)")
                 + f"  \nResults will go to `{root / 'derivatives'}`. The DICOMs are not copied or moved: "
                 "sourcedata/ gets links to the subjects you choose.")
         if " " in str(root):

@@ -395,12 +395,23 @@ def test_new_dicom_project_form_defaults_to_desktop(dicom_study, monkeypatch, tm
     at.run()
     next(r for r in at.radio if r.label == "What would you like to do?").set_value("Start a new project").run()
     next(r for r in at.radio if r.label == "Your data").set_value("Start from raw DICOMs").run()
-    assert next(t for t in at.text_input if t.key == "dicom_location").value == str(home / "Desktop")
+    assert next(t for t in at.text_input if t.key == "dicom_location").value == ""
 
+    # A) a typed name goes on the Desktop
     next(t for t in at.text_input if t.key == "dicom_folder_name").input("BIDS_MoonFlower").run()
     shown = " ".join(i.value for i in at.info)
     assert str(home / "Desktop" / "BIDS_MoonFlower" / "bids_project") in shown and "is new" in shown
 
     next(t for t in at.text_input if t.key == "dicom_folder_name").input("bad name").run()
     assert any("no spaces" in e.value for e in at.error)
+
+    # both A and B filled in: asked to clear one
+    elsewhere = tmp_path / "lab"
+    elsewhere.mkdir()
+    next(t for t in at.text_input if t.key == "dicom_location").input(str(elsewhere)).run()
+    assert any("Both A and B" in w.value for w in at.warning)
+
+    # B) a chosen folder is the parent itself
+    next(t for t in at.text_input if t.key == "dicom_folder_name").input("").run()
+    assert str(elsewhere / "bids_project") in " ".join(i.value for i in at.info)
     assert not at.exception, at.exception

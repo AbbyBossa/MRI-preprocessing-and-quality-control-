@@ -186,11 +186,12 @@ def do_action(action: str) -> str:
     return "Nothing to do automatically for this one; follow the instructions shown."
 
 
-def choose_folder_dialog(prompt: str) -> str:
+def choose_folder_dialog(prompt: str, start_in: Path | None = None) -> str:
     """The Mac's normal 'Choose folder' window (the screen runs on this computer). '' if cancelled."""
     if platform.system() != "Darwin":
         return ""
-    out = run(["osascript", "-e", f'POSIX path of (choose folder with prompt "{prompt}")'], timeout=600)
+    where = f' default location (POSIX file "{start_in}")' if start_in and start_in.is_dir() else ""
+    out = run(["osascript", "-e", f'POSIX path of (choose folder with prompt "{prompt}"{where})'], timeout=600)
     return out.stdout.strip().rstrip("/") if out.returncode == 0 else ""
 
 
