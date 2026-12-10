@@ -420,3 +420,30 @@ def test_new_dicom_project_form_defaults_to_desktop(dicom_study, monkeypatch, tm
     assert next(t for t in at.text_input if t.key == "dicom_location").value == ""
     assert not at.info or "lab" not in " ".join(i.value for i in at.info)
     assert not at.exception, at.exception
+
+
+def test_both_new_project_forms_use_the_same_fields(fake_pipeline, tmp_path):
+    root, _ = fake_pipeline
+    license_file = tmp_path / "license.txt"
+    license_file.write_text("x")
+    bids = api.load_project("demo").bids_dir
+    at = AppTest.from_file(APP, default_timeout=30)
+    at.session_state["step"] = 2
+    at.run()
+    next(r for r in at.radio if r.label == "What would you like to do?").set_value("Start a new project").run()
+
+    labels = {}
+    for kind in ("My data is already BIDS", "Start from raw DICOMs"):
+        next(r for r in at.radio if r.label == "Your data").set_value(kind).run()
+        labels[kind] = [t.label for t in at.text_input]
+    for shared in ("Project name: shown in this app's project list (letters, digits, _ or -)",
+                   "FreeSurfer license file (license.txt)"):
+        assert all(shared in found for found in labels.values()), shared
+
+    next(r for r in at.radio if r.label == "Your data").set_value("My data is already BIDS").run()
+    next(t for t in at.text_input if t.key == "new_name").input("demo2").run()
+    next(t for t in at.text_input if t.key == "new_bids_path").input(str(bids)).run()
+    next(t for t in at.text_input if t.key == "new_license_path").input(str(license_file)).run()
+    assert any(f"Will use: `{bids}`" in i.value for i in at.info)
+    assert not next(b for b in at.button if b.key == "create_bids").disabled
+    assert not at.exception, at.exception

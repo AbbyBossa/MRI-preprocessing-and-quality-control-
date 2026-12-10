@@ -195,6 +195,27 @@ def path_field(label: str, key: str, prompt: str, file: bool = False, help: str 
     return _clean(cols[0].text_input(label, key=key, help=help, placeholder=placeholder, disabled=disabled))
 
 
+def _desktop() -> Path:
+    desktop = Path.home() / "Desktop"
+    return desktop if desktop.is_dir() else Path.home()
+
+
+def project_name_field() -> str:
+    return st.text_input("Project name: shown in this app's project list (letters, digits, _ or -)", key="new_name",
+                         placeholder="MoonFlower").strip()
+
+
+def license_field() -> Path | None:
+    """FreeSurfer license, same field in both new-project forms. Shows a problem if the file isn't usable."""
+    path = path_field("FreeSurfer license file (license.txt)", "new_license_path", "Choose your FreeSurfer license.txt",
+                      file=True, placeholder="(not chosen)",
+                      help="Free from https://surfer.nmr.mgh.harvard.edu/registration.html")
+    if path and not (path.is_file() and path.stat().st_size > 0):
+        st.error("License file not found (or empty).")
+        return None
+    return path
+
+
 def _project_created(ok: bool, message: str, name: str) -> None:
     (st.success if ok else st.error)(message)
     if ok:
@@ -203,10 +224,8 @@ def _project_created(ok: bool, message: str, name: str) -> None:
 
 def new_dicom_project() -> None:
     """Raw DICOMs: make <parent>/bids_project (dcm2bids_scaffold) and a project that converts into it."""
-    name = st.text_input("Project name: shown in this app's project list (letters, digits, _ or -)", key="new_name",
-                         placeholder="MoonFlower")
-    desktop = Path.home() / "Desktop"
-    desktop = desktop if desktop.is_dir() else Path.home()
+    name = project_name_field()
+    desktop = _desktop()
 
     where = st.radio("Where should the study go? (`bids_project` is created inside the parent folder)",
                      ["A) Type a parent folder name", "B) Choose a parent folder"], horizontal=True, key="dicom_where")
@@ -229,13 +248,14 @@ def new_dicom_project() -> None:
         else:
             st.error(f"Folder not found, and the folder it would go in doesn't exist either: {chosen}")
     moon = path_field("Moon (MoonReward) DICOM folder: one folder per subject", "dicom_moon",
-                      "Choose the Moon DICOM folder (one folder per subject)")
+                      "Choose the Moon DICOM folder (one folder per subject)",
+                      start_in=desktop, placeholder="(not chosen)")
     flower = path_field("Flower (FlowerThreat) DICOM folder: one folder per subject", "dicom_flower",
-                        "Choose the Flower DICOM folder (one folder per subject)")
-    license_file = path_field("FreeSurfer license file (license.txt)", "dicom_license", "Choose your FreeSurfer license.txt",
-                              file=True, help="Free from https://surfer.nmr.mgh.harvard.edu/registration.html")
+                        "Choose the Flower DICOM folder (one folder per subject)",
+                      start_in=desktop, placeholder="(not chosen)")
+    license_file = license_field()
 
-    ready = bool(name.strip() and parent and moon and flower and license_file)
+    ready = bool(name and parent and moon and flower and license_file)
     if parent and api.dicom_project_root(parent).is_dir() and any(api.dicom_project_root(parent).iterdir()):
         st.error(f"`{api.dicom_project_root(parent)}` already exists and has files in it. Choose another parent "
                  "folder name, or if it's already a BIDS dataset, use 'My data is already BIDS'.")
@@ -258,29 +278,20 @@ def new_dicom_project() -> None:
             else:
                 st.write(f"{label}: {len(found)} subject folders found. You choose which to convert on the next steps.")
     if st.button("Create project", type="primary", disabled=not ready, key="create_dicom"):
-        ok, message = api.create_dicom_project(name.strip(), parent, moon, flower, license_file)
-        _project_created(ok, message, name.strip())
+        ok, message = api.create_dicom_project(name, parent, moon, flower, license_file)
+        _project_created(ok, message, name)
     if state.project and state.get("created_project") != state.project:
         st.caption(f"(Project '{state.project}' is still selected from before; create the new one to use it instead.)")
 
 
 def new_bids_project() -> None:
-    name = st.text_input("Project name (letters, digits, _ or -)", key="new_name")
-    cols = st.columns([4, 1])
-    if cols[1].button("Choose folder…", key="pick_bids"):
-        chosen = api.choose_folder_dialog("Choose the BIDS project folder (the one with dataset_description.json)")
-        state.new_bids = chosen
-        state.bids_text = chosen
-    bids = cols[0].text_input("BIDS project folder (or drag the folder here)", value=state.get("bids_text", state.get("new_bids", "")), key="bids_text")
-    cols = st.columns([4, 1])
-    if cols[1].button("Choose file…", key="pick_lic"):
-        chosen = api.choose_file_dialog("Choose your FreeSurfer license.txt")
-        state.new_license = chosen
-        state.license_text = chosen
-    license_file = cols[0].text_input("FreeSurfer license file (license.txt)", value=state.get("license_text", state.get("new_license", "")),
-                                      key="license_text",
-                                      help="Free from https://surfer.nmr.mgh.harvard.edu/registration.html")
-    bids_path = Path(bids.strip().strip("'\"").replace("\\ ", " ")).expanduser() if bids.strip() else None
+    """Existing BIDS data: the project only reads it; results go to <bids>/derivatives."""
+    name = project_name_field()
+    bids_path = path_field("BIDS project folder: your existing bids_project (has dataset_description.json and sub-* folders)",
+                           "new_bids_path", "Choose the BIDS project folder (the one with dataset_description.json)",
+                           start_in=_desktop(), placeholder="(not chosen)")
+    license_file = license_field()
+
     ready = False
     if bids_path:
         subjects, problems, notes = api.check_bids_folder(bids_path)
@@ -289,15 +300,12 @@ def new_bids_project() -> None:
         for n in notes:
             st.warning(n)
         if subjects and not problems:
-            st.success(f"BIDS dataset with {len(subjects)} subjects: " + ", ".join(f"sub-{s}" for s in subjects)
-                       + f"  \nResults will go to `{bids_path / 'derivatives'}` (the data itself is only read).")
+            st.info(f"Will use: `{bids_path}` ({len(subjects)} subjects: " + ", ".join(f"sub-{s}" for s in subjects)
+                    + f")  \nResults will go to `{bids_path / 'derivatives'}`. The data itself is only read, never changed.")
             ready = True
-    lic_path = Path(license_file.strip().strip("'\"")).expanduser() if license_file.strip() else None
-    if lic_path and not (lic_path.is_file() and lic_path.stat().st_size > 0):
-        st.error("License file not found (or empty).")
-    if st.button("Create project", type="primary", disabled=not (ready and name and lic_path and lic_path.is_file())):
-        ok, message = api.create_project(name.strip(), bids_path, lic_path)
-        _project_created(ok, message, name.strip())
+    if st.button("Create project", type="primary", disabled=not (ready and name and license_file), key="create_bids"):
+        ok, message = api.create_project(name, bids_path, license_file)
+        _project_created(ok, message, name)
     if state.project and state.get("created_project") != state.project:
         st.caption(f"(Project '{state.project}' is still selected from before; create the new one to use it instead.)")
 
