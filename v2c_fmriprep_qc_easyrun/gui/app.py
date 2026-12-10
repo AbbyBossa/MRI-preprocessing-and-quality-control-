@@ -386,6 +386,19 @@ def _table(rows: list[dict]) -> None:
     st.dataframe(pd.DataFrame(rows), hide_index=True, width="stretch", height=min(38 + 35 * max(len(rows), 1), 320))
 
 
+def _by_subject_or_session(key: str, sessions: list[str], subjects: list[str], cells: dict, column: str) -> None:
+    """Radio 'By subject' (one row per subject, a column per session) or 'By session' (one table per
+    session, side by side). cells maps (session, subject) -> text."""
+    view = st.radio("Show", ["By subject", "By session"], horizontal=True, key=key, label_visibility="collapsed")
+    if view == "By subject":
+        _table([{"Subject": f"sub-{s}", **{name: cells.get((name, s), "–") for name in sessions}} for s in subjects])
+        return
+    for col, name in zip(st.columns(len(sessions)), sessions):
+        with col:
+            st.markdown(f"**{name}**")
+            _table([{"Subject": f"sub-{s}", column: cells[(name, s)]} for s in subjects if (name, s) in cells])
+
+
 def conversion_summary(report: dict, log_text: str, open_failures: bool = False) -> None:
     """Results (by subject or by session, scrollable), then one expandable Output section with tabs:
     fieldmap relabeling, each subject's dcm2bids output (pick one), and the full log."""
@@ -394,24 +407,14 @@ def conversion_summary(report: dict, log_text: str, open_failures: bool = False)
     failed = [c for c in conversions if not c.get("success")]
 
     if conversions:
-        st.markdown("**Results**")
         counts = [f"{name}: {sum(1 for c in conversions if c.get('session') == name and c.get('success'))} converted"
                   for name in sessions]
-        st.caption(" · ".join(counts) + (f" · ❌ {len(failed)} failed" if failed else " · none failed"))
-        view = st.radio("Show results", ["By subject", "By session"], horizontal=True, key="conversion_view",
-                        label_visibility="collapsed")
-        by_key = {(c.get("session"), str(c.get("subject"))): c for c in conversions}
-        subjects = sorted({str(c.get("subject")) for c in conversions}, key=_subject_order)
-        if view == "By subject":
-            _table([{"Subject": f"sub-{s}", **{name: _result_cell(by_key.get((name, s))) for name in sessions}}
-                    for s in subjects])
-            st.caption("One row per subject; ✅ shows how long that session took, – means not converted.")
-        else:
-            for col, name in zip(st.columns(len(sessions)), sessions):
-                with col:
-                    st.markdown(f"**{name}**")
-                    _table([{"Subject": f"sub-{s}", "Result": _result_cell(by_key[(name, s)])}
-                            for s in subjects if (name, s) in by_key])
+        with st.expander(f"{'❌' if failed else '✅'} Results: " + " · ".join(counts)
+                         + (f" · {len(failed)} failed" if failed else " · none failed"), expanded=True):
+            by_key = {(c.get("session"), str(c.get("subject"))): _result_cell(c) for c in conversions}
+            subjects = sorted({str(c.get("subject")) for c in conversions}, key=_subject_order)
+            _by_subject_or_session("conversion_view", sessions, subjects, by_key, "Result")
+            st.caption("✅ shows how long that session took; – means not converted.")
 
     fieldmap_rows, flagged, fieldmap_crashed = [], 0, False
     if report.get("conversion_success"):
@@ -434,7 +437,13 @@ def conversion_summary(report: dict, log_text: str, open_failures: bool = False)
                          f"{len(fieldmap_rows)} session(s)" + (f", {flagged} need a look" if flagged else ""))
                 st.caption("acq-rest fieldmaps point to the rest scan, the others to that session's reward or threat "
                            "scan. AP+PA = both phase-encoding directions.")
-                _table(sorted(fieldmap_rows, key=lambda r: (r["Check"] == "✅", _subject_order(r["Subject"][4:]))))
+                cells = {(r["Session"], r["Subject"][4:]):
+                         (f"✅ {r['Fieldmaps relabeled']}" if r["Check"] == "✅" else f"{r['Check']}  ({r['Fieldmaps relabeled']})")
+                         for r in fieldmap_rows}
+                flagged_subjects = {r["Subject"][4:] for r in fieldmap_rows if r["Check"] != "✅"}
+                subjects = sorted({r["Subject"][4:] for r in fieldmap_rows},
+                                  key=lambda x: (x not in flagged_subjects, _subject_order(x)))
+                _by_subject_or_session("fieldmap_view", sessions, subjects, cells, "Fieldmaps relabeled")
             else:
                 st.caption("Fieldmaps are relabeled after every chosen subject converts successfully.")
         with tabs[1]:
