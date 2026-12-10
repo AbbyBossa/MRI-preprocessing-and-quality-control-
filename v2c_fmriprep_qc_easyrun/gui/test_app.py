@@ -395,7 +395,8 @@ def test_new_dicom_project_form_defaults_to_desktop(dicom_study, monkeypatch, tm
     at.run()
     next(r for r in at.radio if r.label == "What would you like to do?").set_value("Start a new project").run()
     next(r for r in at.radio if r.label == "Your data").set_value("Start from raw DICOMs").run()
-    assert next(t for t in at.text_input if t.key == "dicom_location").value == ""
+    box_b = next(t for t in at.text_input if t.key == "dicom_location")
+    assert box_b.value == "" and box_b.disabled            # A is the default; B is locked
 
     # A) a typed name goes on the Desktop
     next(t for t in at.text_input if t.key == "dicom_folder_name").input("BIDS_MoonFlower").run()
@@ -405,13 +406,17 @@ def test_new_dicom_project_form_defaults_to_desktop(dicom_study, monkeypatch, tm
     next(t for t in at.text_input if t.key == "dicom_folder_name").input("bad name").run()
     assert any("no spaces" in e.value for e in at.error)
 
-    # both A and B filled in: asked to clear one
+    # switching to B clears and locks A; a chosen folder is the parent itself
+    next(r for r in at.radio if r.key == "dicom_where").set_value("B) Choose a parent folder").run()
+    box_a = next(t for t in at.text_input if t.key == "dicom_folder_name")
+    assert box_a.value == "" and box_a.disabled
     elsewhere = tmp_path / "lab"
     elsewhere.mkdir()
     next(t for t in at.text_input if t.key == "dicom_location").input(str(elsewhere)).run()
-    assert any("Both A and B" in w.value for w in at.warning)
-
-    # B) a chosen folder is the parent itself
-    next(t for t in at.text_input if t.key == "dicom_folder_name").input("").run()
     assert str(elsewhere / "bids_project") in " ".join(i.value for i in at.info)
+
+    # and back to A: B is cleared
+    next(r for r in at.radio if r.key == "dicom_where").set_value("A) Type a parent folder name").run()
+    assert next(t for t in at.text_input if t.key == "dicom_location").value == ""
+    assert not at.info or "lab" not in " ".join(i.value for i in at.info)
     assert not at.exception, at.exception

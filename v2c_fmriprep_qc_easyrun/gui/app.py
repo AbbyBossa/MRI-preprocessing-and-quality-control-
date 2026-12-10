@@ -185,14 +185,14 @@ def _clean(text: str) -> Path | None:
 
 
 def path_field(label: str, key: str, prompt: str, file: bool = False, help: str | None = None,
-               start_in: Path | None = None, placeholder: str | None = None) -> Path | None:
+               start_in: Path | None = None, placeholder: str | None = None, disabled: bool = False) -> Path | None:
     """A text box for a path with a 'Choose…' button that opens the Mac's file/folder window."""
     cols = st.columns([4, 1])
-    if cols[1].button("Choose file…" if file else "Choose folder…", key=f"pick_{key}"):
+    if cols[1].button("Choose file…" if file else "Choose folder…", key=f"pick_{key}", disabled=disabled):
         chosen = api.choose_file_dialog(prompt) if file else api.choose_folder_dialog(prompt, start_in)
         if chosen:
             state[key] = chosen
-    return _clean(cols[0].text_input(label, key=key, help=help, placeholder=placeholder))
+    return _clean(cols[0].text_input(label, key=key, help=help, placeholder=placeholder, disabled=disabled))
 
 
 def _project_created(ok: bool, message: str, name: str) -> None:
@@ -208,17 +208,17 @@ def new_dicom_project() -> None:
     desktop = Path.home() / "Desktop"
     desktop = desktop if desktop.is_dir() else Path.home()
 
-    st.markdown("**Where should the study go?** Use **one** of these. "
-                "`bids_project` is created inside the parent folder.")
-    folder_name = st.text_input(f"A) Type a parent folder name: it is created on your {desktop.name}",
-                                key="dicom_folder_name", placeholder="BIDS_MoonFlower").strip()
-    chosen = path_field("B) …or choose a parent folder anywhere (the window opens on your Desktop; "
-                        "New Folder makes a new one)", "dicom_location",
-                        "Choose the parent folder for bids_project", start_in=desktop, placeholder="(not chosen)")
+    where = st.radio("Where should the study go? (`bids_project` is created inside the parent folder)",
+                     ["A) Type a parent folder name", "B) Choose a parent folder"], horizontal=True, key="dicom_where")
+    use_a = where.startswith("A")
+    state["dicom_location" if use_a else "dicom_folder_name"] = ""   # the unused option is cleared and locked
+    folder_name = st.text_input(f"A) Parent folder name: it is created on your {desktop.name}",
+                                key="dicom_folder_name", placeholder="BIDS_MoonFlower", disabled=not use_a).strip()
+    chosen = path_field("B) Parent folder anywhere (the window opens on your Desktop; New Folder makes a new one)",
+                        "dicom_location", "Choose the parent folder for bids_project", start_in=desktop,
+                        placeholder="(not chosen)", disabled=use_a)
     parent = None
-    if folder_name and chosen:
-        st.warning("Both A and B are filled in. Clear one of them, so it's clear where the study goes.")
-    elif folder_name:
+    if folder_name:
         if api.valid_name(folder_name):
             parent = desktop / folder_name
         else:
