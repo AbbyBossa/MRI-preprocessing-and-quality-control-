@@ -213,3 +213,44 @@ def test_resource_plan(docker_gb, cpus, threads, mem, parallel, each_threads):
 def test_tight_docker_is_flagged():
     assert resources.plan("auto", "auto", 8 * 1024, 4)["tight"]
     assert not resources.plan("auto", "auto", 12 * 1024, 8)["tight"]
+
+
+# --- Sequence mapping (shared default vs project override) -------------------------------------------
+def _mapping(path: Path, valid: bool = True) -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text('{"descriptions": []}' if valid else '{"oops": 1}')
+    return path
+
+
+def test_mapping_defaults_to_shared_config(fake_pipeline):
+    root, _ = fake_pipeline
+    shared = _mapping(root.parent / "bids_pipeline" / "config.json")
+    project = api.load_project("demo")
+    mapping, problems = api.resolve_mapping_config(project)
+    assert mapping == shared and problems == []
+    check = next(c for c in api.conversion_requirements(project) if c.name == "BIDS sequence mapping")
+    assert check.ok and check.detail == str(shared)
+
+
+def test_missing_shared_mapping_is_reported(fake_pipeline):
+    project = api.load_project("demo")
+    check = next(c for c in api.conversion_requirements(project) if c.name == "BIDS sequence mapping")
+    assert not check.ok and "not found" in check.fix
+
+
+def test_project_mapping_override_and_back_to_shared(fake_pipeline, tmp_path):
+    root, _ = fake_pipeline
+    shared = _mapping(root.parent / "bids_pipeline" / "config.json")
+    own = _mapping(tmp_path / "own_mapping.json")
+    project = api.load_project("demo")
+
+    ok, _ = api.set_project_mapping(project, _mapping(tmp_path / "bad.json", valid=False))
+    assert not ok and "mapping_config" not in (project.config.get("bids_conversion") or {})
+
+    ok, _ = api.set_project_mapping(project, own)
+    assert ok and api.resolve_mapping_config(api.load_project("demo")) == (own.resolve(), [])
+
+    api.use_shared_mapping(project)
+    reloaded = api.load_project("demo")
+    assert api.resolve_mapping_config(reloaded) == (shared, [])
+    assert reloaded.config["project_name"] == "demo"  # rest of the config kept
