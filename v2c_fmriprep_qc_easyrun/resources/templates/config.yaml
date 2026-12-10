@@ -99,7 +99,7 @@ bids_conversion:
   enabled: false
   moon_source: ""
   flower_source: ""
-  mapping_config: ""
+  mapping_config: ""          # empty = shared bids_pipeline/config.json
   dcm2bids: ""
   workers: 1
   timeout: 3600

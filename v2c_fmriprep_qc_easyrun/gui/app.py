@@ -254,6 +254,22 @@ def step_bids_conversion() -> None:
             (st.success if ok else st.error)(message)
             st.rerun()
 
+    mapping, _ = api.resolve_mapping_config(project)  # problems already shown in the checks above
+    st.markdown("#### Sequence mapping")
+    st.write("Shared default:" if not (conversion.get("mapping_config") or "") else "Project mapping:")
+    st.code(str(mapping))
+
+    mapping_cols = st.columns([1, 1, 2])
+    if mapping_cols[0].button("Use shared mapping"):
+        st.success(api.use_shared_mapping(project))
+        st.rerun()
+    if mapping_cols[1].button("Choose project mapping"):
+        chosen = api.choose_file_dialog("Choose a dcm2bids mapping JSON")
+        if chosen:
+            ok, message = api.set_project_mapping(project, Path(chosen))
+            (st.success if ok else st.error)(message)
+            st.rerun()
+
     nav(status["done"] and status["report"].get("success", False),
         "Complete conversion successfully before Processing")
 

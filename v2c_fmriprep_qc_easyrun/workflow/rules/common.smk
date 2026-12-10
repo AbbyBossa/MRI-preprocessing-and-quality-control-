@@ -56,6 +56,14 @@ def resolve_output_paths(cfg: dict) -> None:
     cfg["work_root"] = str(Path(cfg.get("work_root") or f"{cfg['output_root']}/work/fmriprep").expanduser())
 
 
+def resolve_mapping_config(cfg: dict, shared: Path) -> None:
+    """Use the shared bids_pipeline/config.json unless the project sets its own
+    bids_conversion.mapping_config (same rule as the GUI's resolve_mapping_config)."""
+    conversion = cfg.get("bids_conversion")
+    if isinstance(conversion, dict) and not str(conversion.get("mapping_config") or "").strip():
+        conversion["mapping_config"] = str(shared)
+
+
 def validate_config(cfg: dict) -> list[str]:
     """Return a list of plain-language problems with the config (empty if all is well)."""
     problems = []
@@ -177,6 +185,7 @@ if not CONFIG_FILE:
 _problems = [f"{CONFIG_FILE}: {p}" for p in schema_problems(config, Path(workflow.basedir).parent / "config" / "schema.yaml")]
 if not _problems:
     resolve_output_paths(config)
+    resolve_mapping_config(config, Path(workflow.basedir).parent.parent / "bids_pipeline" / "config.json")
     _problems = validate_config(config)
 if _problems:
     raise WorkflowError(

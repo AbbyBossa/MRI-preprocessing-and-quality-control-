@@ -432,10 +432,9 @@ def conversion_requirements(project: Project) -> list[Check]:
     config = project.config.get("bids_conversion") or {}
     checks = []
 
-    mapping_text = str(config.get("mapping_config", "")).strip()
-    mapping = Path(mapping_text).expanduser() if mapping_text else None
-    checks.append(Check("BIDS sequence mapping", bool(mapping and mapping.is_file()), str(mapping) if mapping else "",
-                        "Set bids_conversion.mapping_config to the sequence mapping JSON.", required=True))
+    mapping, mapping_problems = resolve_mapping_config(project)
+    checks.append(Check("BIDS sequence mapping", not mapping_problems, str(mapping),
+                        mapping_problems[0] if mapping_problems else "", required=True))
 
     for label, key in (("Moon source", "moon_source"), ("Flower source", "flower_source")):
         source_text = str(config.get(key, "")).strip()
@@ -520,3 +519,65 @@ def setup_status() -> dict:
 
     text = log_file.read_text(errors="replace") if log_file.is_file() else ""
     return {"running": running, "pid": pid, "log": text, "log_file": log_file}
+
+
+def shared_mapping_config() -> Path:
+    """The repository-wide sequence mapping (bids_pipeline/config.json)."""
+    return PIPE_DIR.parent / "bids_pipeline" / "config.json"
+
+
+def _save_project_config(project: Project, cfg: dict) -> None:
+    project.config_file.write_text(yaml.safe_dump(cfg, sort_keys=False))
+    project.config = cfg
+
+
+def resolve_mapping_config(project: Project) -> tuple[Path, list[str]]:
+    """Use the project's mapping override if set; otherwise the shared config.json.
+    Same rule as resolve_mapping_config in workflow/rules/common.smk."""
+    problems = []
+    conversion = project.config.get("bids_conversion") or {}
+    override = str(conversion.get("mapping_config") or "").strip()
+    mapping = Path(override).expanduser().resolve() if override else shared_mapping_config()
+
+    if not mapping.is_file():
+        return mapping, [f"Mapping config not found: {mapping}"]
+    try:
+        data = json.loads(mapping.read_text())
+    except json.JSONDecodeError as exc:
+        return mapping, [f"Mapping config is not valid JSON: {exc}"]
+    except OSError as exc:
+        return mapping, [f"Cannot read mapping config: {exc}"]
+
+    if not isinstance(data, dict) or not isinstance(data.get("descriptions"), list):
+        problems.append("Mapping config must contain a top-level 'descriptions' array.")
+    return mapping, problems
+
+
+def set_project_mapping(project: Project, mapping_file: Path) -> tuple[bool, str]:
+    """Set a project-local mapping override in the project config."""
+    mapping_file = mapping_file.expanduser().resolve()
+    try:
+        data = json.loads(mapping_file.read_text())
+    except json.JSONDecodeError as exc:
+        return False, f"Not valid JSON: {exc}"
+    except OSError as exc:
+        return False, f"Cannot read mapping file: {exc}"
+    if not isinstance(data, dict) or not isinstance(data.get("descriptions"), list):
+        return False, "Mapping config must contain a top-level 'descriptions' array."
+
+    cfg = yaml.safe_load(project.config_file.read_text()) or {}
+    conversion = cfg.get("bids_conversion") or {}
+    conversion["mapping_config"] = str(mapping_file)
+    cfg["bids_conversion"] = conversion
+    _save_project_config(project, cfg)
+    return True, f"Project mapping set to {mapping_file}"
+
+
+def use_shared_mapping(project: Project) -> str:
+    """Remove the project's mapping override so it uses the shared config.json."""
+    cfg = yaml.safe_load(project.config_file.read_text()) or {}
+    conversion = cfg.get("bids_conversion")
+    if isinstance(conversion, dict):
+        conversion.pop("mapping_config", None)
+    _save_project_config(project, cfg)
+    return f"Project now uses the shared {shared_mapping_config()}"
