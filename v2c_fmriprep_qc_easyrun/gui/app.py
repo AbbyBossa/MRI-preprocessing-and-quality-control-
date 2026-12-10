@@ -369,39 +369,88 @@ def log_box(text: str, height: int = 320) -> None:
     st.code(_ANSI.sub("", text).strip() or "(empty)", language=None, wrap_lines=True, height=height)
 
 
+def _subject_order(subject: str) -> tuple:
+    """Sort 9 before 10 (numbers as numbers), then by text."""
+    return (0, int(subject), "") if str(subject).isdigit() else (1, 0, str(subject))
+
+
+def _result_cell(c: dict | None) -> str:
+    if c is None:
+        return "–"
+    minutes = f"{float(c.get('elapsed_seconds') or 0) / 60:.1f} min"
+    return f"✅ {minutes}" if c.get("success") else f"❌ failed (exit {c.get('returncode')})"
+
+
+def _table(rows: list[dict]) -> None:
+    """Fixed-height table: grows with the rows up to ~8, then scrolls."""
+    st.dataframe(pd.DataFrame(rows), hide_index=True, width="stretch", height=min(38 + 35 * max(len(rows), 1), 320))
+
+
 def conversion_summary(report: dict, log_text: str, open_failures: bool = False) -> None:
-    """One row per converted subject/session, then each subject's dcm2bids output and the full log,
-    each in its own scrollable box."""
+    """Results (by subject or by session, scrollable), then one expandable Output section with tabs:
+    fieldmap relabeling, each subject's dcm2bids output (pick one), and the full log."""
     conversions = report.get("conversions") or []
+    sessions = sorted({c.get("session", "") for c in conversions}, key=lambda x: (x != "Moon", x))
+    failed = [c for c in conversions if not c.get("success")]
+
     if conversions:
         st.markdown("**Results**")
-        st.dataframe(pd.DataFrame([{
-            "Session": c.get("session", ""),
-            "Subject": f"sub-{c.get('subject', '')}",
-            "Result": "✅ converted" if c.get("success") else f"❌ failed (exit code {c.get('returncode')})",
-            "Time": f"{float(c.get('elapsed_seconds') or 0) / 60:.1f} min",
-        } for c in conversions]), hide_index=True, width="stretch")
-    if report.get("conversion_success") and not report.get("fieldmap_success"):
-        st.error(f"❌ Fieldmap relabeling failed: {report.get('fieldmap_error') or 'see the full log'}")
-    elif report.get("conversion_success"):
-        rows = api.fieldmap_summary(log_text, conversions)
-        flagged = sum(r["Check"] != "✅" for r in rows)
-        title = (f"{'⚠️' if flagged else '✅'} Fieldmaps relabeled (rest / reward / threat) and IntendedFor added: "
-                 f"{len(rows)} session(s)" + (f", {flagged} need a look" if flagged else ""))
-        with st.expander(title, expanded=bool(flagged)):
-            st.caption("acq-rest fieldmaps point to the rest scan, the others to that session's reward or threat scan. "
-                       "AP+PA = both phase-encoding directions.")
-            st.dataframe(pd.DataFrame(rows), hide_index=True, width="stretch", height=min(38 + 35 * len(rows), 320))
-    for c in conversions:
-        failed = not c.get("success")
-        with st.expander(f"{'❌' if failed else '✅'} {c.get('session')} sub-{c.get('subject')}: dcm2bids output",
-                         expanded=open_failures and failed):
-            st.caption(f"DICOM folder: {c.get('subject_dir', '')}")
-            log_box("\n".join(part for part in (c.get("stdout", ""), c.get("stderr", "")) if part.strip()))
-    if log_text.strip():
-        with st.expander("Full conversion log", expanded=open_failures and not conversions):
-            log_box(log_text)
+        counts = [f"{name}: {sum(1 for c in conversions if c.get('session') == name and c.get('success'))} converted"
+                  for name in sessions]
+        st.caption(" · ".join(counts) + (f" · ❌ {len(failed)} failed" if failed else " · none failed"))
+        view = st.radio("Show results", ["By subject", "By session"], horizontal=True, key="conversion_view",
+                        label_visibility="collapsed")
+        by_key = {(c.get("session"), str(c.get("subject"))): c for c in conversions}
+        subjects = sorted({str(c.get("subject")) for c in conversions}, key=_subject_order)
+        if view == "By subject":
+            _table([{"Subject": f"sub-{s}", **{name: _result_cell(by_key.get((name, s))) for name in sessions}}
+                    for s in subjects])
+            st.caption("One row per subject; ✅ shows how long that session took, – means not converted.")
+        else:
+            for col, name in zip(st.columns(len(sessions)), sessions):
+                with col:
+                    st.markdown(f"**{name}**")
+                    _table([{"Subject": f"sub-{s}", "Result": _result_cell(by_key[(name, s)])}
+                            for s in subjects if (name, s) in by_key])
 
+    fieldmap_rows, flagged, fieldmap_crashed = [], 0, False
+    if report.get("conversion_success"):
+        fieldmap_crashed = not report.get("fieldmap_success")
+        fieldmap_rows = [] if fieldmap_crashed else api.fieldmap_summary(log_text, conversions)
+        flagged = sum(r["Check"] != "✅" for r in fieldmap_rows)
+    if not (conversions or log_text.strip()):
+        return
+    needs_look = bool(failed or flagged or fieldmap_crashed)
+    title = ("⚠️ Output: some items need a look" if needs_look else "Output") + \
+            ": fieldmap relabeling, dcm2bids output per subject, full log"
+    with st.expander(title, expanded=open_failures or needs_look):
+        tabs = st.tabs(["Fieldmaps" + (" ⚠️" if flagged or fieldmap_crashed else ""),
+                        "dcm2bids output" + (" ❌" if failed else ""), "Full log"])
+        with tabs[0]:
+            if fieldmap_crashed:
+                st.error(f"❌ Fieldmap relabeling failed: {report.get('fieldmap_error') or 'see the Full log tab'}")
+            elif fieldmap_rows:
+                st.write(f"{'⚠️' if flagged else '✅'} Fieldmaps relabeled (rest / reward / threat) and IntendedFor added: "
+                         f"{len(fieldmap_rows)} session(s)" + (f", {flagged} need a look" if flagged else ""))
+                st.caption("acq-rest fieldmaps point to the rest scan, the others to that session's reward or threat "
+                           "scan. AP+PA = both phase-encoding directions.")
+                _table(sorted(fieldmap_rows, key=lambda r: (r["Check"] == "✅", _subject_order(r["Subject"][4:]))))
+            else:
+                st.caption("Fieldmaps are relabeled after every chosen subject converts successfully.")
+        with tabs[1]:
+            if conversions:
+                ordered = sorted(conversions, key=lambda c: (bool(c.get("success")), _subject_order(str(c.get("subject"))),
+                                                            c.get("session") != "Moon"))
+                labels = [f"{'✅' if c.get('success') else '❌'} sub-{c.get('subject')} · {c.get('session')}" for c in ordered]
+                pick = st.selectbox("Subject and session", range(len(ordered)), format_func=lambda i: labels[i],
+                                    key="conversion_output_pick", help="Failed conversions are listed first.")
+                c = ordered[pick]
+                st.caption(f"DICOM folder: {c.get('subject_dir', '')}")
+                log_box("\n".join(part for part in (c.get("stdout", ""), c.get("stderr", "")) if part.strip()))
+            else:
+                st.caption("No subject was converted in the last attempt; see the Full log tab.")
+        with tabs[2]:
+            log_box(log_text or "No log output.")
 
 
 def subject_picker(project) -> None:

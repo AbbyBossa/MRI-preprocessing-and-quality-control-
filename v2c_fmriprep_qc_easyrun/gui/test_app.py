@@ -515,10 +515,14 @@ def test_finished_conversion_shows_summary_not_raw_json(dicom_study):
     at.run()
     assert not at.exception, at.exception
     assert not at.json                                                  # no raw report
-    table = at.dataframe[0].value
-    assert table.iloc[0].to_dict() == {"Session": "Moon", "Subject": "sub-101", "Result": "✅ converted", "Time": "4.3 min"}
+    table = at.dataframe[0].value                                        # By subject (default)
+    assert table.iloc[0].to_dict() == {"Subject": "sub-101", "Moon": "✅ 4.3 min"}
     shown = " ".join(c.value for c in at.code)
     assert "dcm2bids start" in shown and "\x1b" not in shown           # colour codes removed
+    assert [t.label for t in at.tabs] == ["Fieldmaps ⚠️", "dcm2bids output", "Full log"]  # stub log: no fmap lines
+    next(r for r in at.radio if r.key == "conversion_view").set_value("By session").run()
+    assert at.dataframe[0].value.iloc[0].to_dict() == {"Subject": "sub-101", "Result": "✅ 4.3 min"}
+    assert not at.exception, at.exception
 
 
 def test_fieldmap_summary_flags_sessions_that_need_a_look():
