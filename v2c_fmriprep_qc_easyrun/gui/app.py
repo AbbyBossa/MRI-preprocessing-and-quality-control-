@@ -41,6 +41,16 @@ def go(step: int) -> None:
         qp["project"] = state.project
 
 
+def open_project(name: str, message: str = "") -> None:
+    """Select a project and move on: raw-DICOM projects to BIDS Conversion, BIDS projects to Processing.
+    The message (e.g. 'Project created') is shown at the top of that step."""
+    state.project = name
+    if message:
+        state.flash = message
+    go(3 if api.conversion_status(api.load_project(name))["enabled"] else 4)
+    st.rerun()
+
+
 def nav(next_ok: bool = True, why_not: str = "") -> None:
     """Back / Next buttons at the bottom of every step."""
     st.divider()
@@ -66,6 +76,8 @@ with st.sidebar:
     st.caption("Runs on this computer only. Closing this window doesn't stop a run.")
 
 st.title(f"{state.step}. {STEPS[state.step - 1]}")
+if state.get("flash"):
+    st.success(state.pop("flash"))
 
 
 # ---- 1. Setup check -------------------------------------------------------------------------------
@@ -164,7 +176,7 @@ def step_project() -> None:
             if subjects:
                 st.write(f"{len(subjects)} subjects: " + ", ".join(f"sub-{s}" for s in subjects))
             if st.button("Use this project", type="primary"):
-                state.project = pick; go(2); st.rerun()
+                open_project(pick)
             remove_project_box(pick, project)
     else:
         st.write("A project = one study: its BIDS data, its settings, and where its results go.")
@@ -254,7 +266,8 @@ def license_field() -> Path | None:
 def _project_created(ok: bool, message: str, name: str) -> None:
     (st.success if ok else st.error)(message)
     if ok:
-        state.project = state.created_project = name; go(2); st.rerun()
+        state.created_project = name
+        open_project(name, message)
 
 
 def new_dicom_project() -> None:

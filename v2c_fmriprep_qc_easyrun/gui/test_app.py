@@ -88,13 +88,12 @@ def test_wizard_end_to_end(fake_pipeline):
     click(at, "Next →")                                                      # -> 2. Project
     assert at.title[0].value == "2. Project"
     assert any("30 subjects" in m.value for m in at.markdown)
-    click(at, "Use this project")
-    click(at, "Next →")                                                      # -> 3. Processing
-    assert at.title[0].value == "3. Processing"
+    click(at, "Use this project")                     # BIDS project: straight to 4. Processing
+    assert at.title[0].value == "4. Processing"
     table = at.dataframe[0].value
     assert len(table) == N and set(table["fMRIPrep"]) == {"done"} and set(table["ENIGMA QC"]) == {"done"}
-    click(at, "Next →")                                                      # -> 4. Review
-    assert at.title[0].value == "4. Review subjects"
+    click(at, "Next →")                                                      # -> 5. Review
+    assert at.title[0].value == "5. Review subjects"
     at.text_input[0].set_value("AB").run()
     next(r for r in at.radio if r.label.startswith("Include this subject")).set_value("exclude").run()
     click(at, "Save decision")
@@ -102,13 +101,13 @@ def test_wizard_end_to_end(fake_pipeline):
     assert decisions["1"]["decision"] == "exclude" and decisions["1"]["reviewer"] == "AB"
     for s in range(2, N + 1):                                                # the rest: include (as a reviewer would)
         qc_decisions.save(root.parent / "study/bids_project/derivatives/qc/qc_decisions.tsv", str(s), "include", "AB")
-    click(at, "Next →")                                                      # -> 5. Clinical data
-    assert at.title[0].value == "5. Clinical data"
+    click(at, "Next →")                                                      # -> 6. Clinical data
+    assert at.title[0].value == "6. Clinical data"
     next(t for t in at.text_input if t.label.startswith("Workbook file")).set_value(str(book)).run()
     assert not at.error, [e.value for e in at.error]
     assert any("Workbook format is correct: 30 subjects, 2 assessments" in s.value for s in at.success)
-    click(at, "Next →")                                                      # -> 6. Analysis
-    assert at.title[0].value == "6. Analysis"
+    click(at, "Next →")                                                      # -> 7. Analysis
+    assert at.title[0].value == "7. Analysis"
     assert any("29 subjects" in e.label for e in at.expander)               # sub-1 excluded in review
     next(r for r in at.radio if r.label == "Choose an analysis").set_value("ttest").run()
     at.selectbox(key="g").set_value("group").run()
@@ -139,7 +138,7 @@ def test_clinical_step_blocks_on_problems(fake_pipeline, tmp_path):
         for name, df in sheets.items():
             df.to_excel(w, sheet_name=name, index=False)
     at = AppTest.from_file(APP, default_timeout=60)
-    at.session_state["step"], at.session_state["project"] = 5, "demo"
+    at.session_state["step"], at.session_state["project"] = 6, "demo"     # 6. Clinical data
     at.run()
     next(t for t in at.text_input if t.label.startswith("Workbook file")).set_value(str(bad)).run()
     assert any("ethnicity" in e.value for e in at.error)
@@ -478,3 +477,21 @@ def test_running_project_cannot_be_removed(fake_pipeline, monkeypatch):
     at.session_state["step"], at.session_state["project"] = 2, "demo"
     at.run()
     assert next(b for b in at.button if b.key == "remove_project").disabled
+
+
+def test_creating_dicom_project_moves_on_to_conversion(dicom_study):
+    parent, raw, lic = dicom_study
+    at = AppTest.from_file(APP, default_timeout=30)
+    at.session_state["step"] = 2
+    at.run()
+    next(r for r in at.radio if r.label == "What would you like to do?").set_value("Start a new project").run()
+    next(r for r in at.radio if r.label == "Your data").set_value("Start from raw DICOMs").run()
+    next(t for t in at.text_input if t.key == "new_name").input("mf").run()
+    next(r for r in at.radio if r.key == "dicom_where").set_value("B) Choose a parent folder").run()
+    for key, value in (("dicom_location", parent / "S"), ("dicom_moon", raw / "moon"),
+                       ("dicom_flower", raw / "flower"), ("new_license_path", lic)):
+        next(t for t in at.text_input if t.key == key).input(str(value)).run()
+    next(b for b in at.button if b.key == "create_dicom").click().run()
+    assert not at.exception, at.exception
+    assert at.title[0].value == "3. BIDS Conversion" and at.session_state["project"] == "mf"
+    assert any("Project 'mf' created" in s.value for s in at.success)
