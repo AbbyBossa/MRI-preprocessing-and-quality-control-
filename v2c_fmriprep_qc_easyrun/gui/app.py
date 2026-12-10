@@ -203,8 +203,23 @@ def _project_created(ok: bool, message: str, name: str) -> None:
 def new_dicom_project() -> None:
     """Raw DICOMs: make <parent>/bids_project (dcm2bids_scaffold) and a project that converts into it."""
     name = st.text_input("Project name (letters, digits, _ or -)", key="new_name")
-    parent = path_field("Parent folder: created if it doesn't exist yet (e.g. ~/Desktop/BIDS_MoonFlower)", "dicom_parent",
-                        "Choose the parent folder for bids_project (use New Folder to make one)")
+    desktop = Path.home() / "Desktop"
+    state.setdefault("dicom_location", str(desktop if desktop.is_dir() else Path.home()))
+    cols = st.columns([2, 3])
+    with cols[0]:
+        folder_name = st.text_input("Parent folder name (letters, digits, _ or -)", key="dicom_folder_name",
+                                    placeholder="BIDS_MoonFlower")
+    with cols[1]:
+        location = path_field("Location (where the parent folder is created)", "dicom_location",
+                              "Choose where to create the parent folder")
+    folder_name = folder_name.strip()
+    parent = location / folder_name if (location and folder_name) else None
+    if folder_name and not api.valid_name(folder_name):
+        st.error("Use only letters, digits, _ and - in the parent folder name (no spaces or slashes).")
+        parent = None
+    if location and not location.is_dir():
+        st.error(f"Location not found: {location}")
+        parent = None
     moon = path_field("Moon (MoonReward) DICOM folder: one folder per subject", "dicom_moon",
                       "Choose the Moon DICOM folder (one folder per subject)")
     flower = path_field("Flower (FlowerThreat) DICOM folder: one folder per subject", "dicom_flower",
@@ -213,12 +228,16 @@ def new_dicom_project() -> None:
                               file=True, help="Free from https://surfer.nmr.mgh.harvard.edu/registration.html")
 
     ready = bool(name.strip() and parent and moon and flower and license_file)
-    if parent:
+    if parent and api.dicom_project_root(parent).is_dir() and any(api.dicom_project_root(parent).iterdir()):
+        st.error(f"`{api.dicom_project_root(parent)}` already exists and has files in it. Choose another parent "
+                 "folder name, or if it's already a BIDS dataset, use 'My data is already BIDS'.")
+        ready = False
+    elif parent:
         root = api.dicom_project_root(parent)
-        if not parent.is_dir():
-            st.caption(f"`{parent}` doesn't exist yet; it will be created.")
-        st.caption(f"BIDS folder to create: `{root}`  \nResults will go to `{root / 'derivatives'}`. "
-                   "The DICOMs are not copied or moved: sourcedata/ gets links to the subjects you choose.")
+        st.info(f"Will create: `{root}`"
+                + ("" if parent.is_dir() else f"  \n(`{folder_name}` is new and will be created in `{location}`)")
+                + f"  \nResults will go to `{root / 'derivatives'}`. The DICOMs are not copied or moved: "
+                "sourcedata/ gets links to the subjects you choose.")
         if " " in str(root):
             st.warning("The folder path contains a space; ENIGMA QC can't handle that. Renaming folders avoids it.")
     for label, folder in (("Moon", moon), ("Flower", flower)):

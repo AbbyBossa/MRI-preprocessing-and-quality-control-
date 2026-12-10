@@ -384,3 +384,23 @@ def test_subject_picker_select_and_deselect_all(dicom_study):
     next(b for b in at.button if b.key == "all_mf_moon").click().run()
     assert api.conversion_selection(api.load_project("mf"))["moon"][1] == ["101", "102", "103"]
     assert not at.exception, at.exception
+
+
+def test_new_dicom_project_form_defaults_to_desktop(dicom_study, monkeypatch, tmp_path):
+    home = tmp_path / "home"
+    (home / "Desktop").mkdir(parents=True)
+    monkeypatch.setenv("HOME", str(home))
+    at = AppTest.from_file(APP, default_timeout=30)
+    at.session_state["step"] = 2
+    at.run()
+    next(r for r in at.radio if r.label == "What would you like to do?").set_value("Start a new project").run()
+    next(r for r in at.radio if r.label == "Your data").set_value("Start from raw DICOMs").run()
+    assert next(t for t in at.text_input if t.key == "dicom_location").value == str(home / "Desktop")
+
+    next(t for t in at.text_input if t.key == "dicom_folder_name").input("BIDS_MoonFlower").run()
+    shown = " ".join(i.value for i in at.info)
+    assert str(home / "Desktop" / "BIDS_MoonFlower" / "bids_project") in shown and "is new" in shown
+
+    next(t for t in at.text_input if t.key == "dicom_folder_name").input("bad name").run()
+    assert any("no spaces" in e.value for e in at.error)
+    assert not at.exception, at.exception

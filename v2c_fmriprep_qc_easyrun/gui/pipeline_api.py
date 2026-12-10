@@ -602,6 +602,11 @@ SESSIONS = {"moon": ("Moon", "MoonReward"), "flower": ("Flower", "FlowerThreat")
 _NAME = re.compile(r"[A-Za-z0-9_-]+")
 
 
+def valid_name(text: str) -> bool:
+    """Project and folder names: letters, digits, _ and - only."""
+    return bool(_NAME.fullmatch(text))
+
+
 def raw_subjects(source: Path) -> list[str]:
     """Subject folders in a raw DICOM folder (same rule as bids_pipeline/convert_dicom_to_bids.py)."""
     if not source.is_dir():
