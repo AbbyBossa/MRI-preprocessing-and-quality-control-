@@ -287,7 +287,7 @@ def dicom_study(fake_pipeline, tmp_path, monkeypatch):
 
 def _create(dicom_study, name="mf"):
     parent, raw, license_file = dicom_study
-    return api.create_dicom_project(name, parent, "BIDS_MoonFlower", raw / "moon", raw / "flower", license_file)
+    return api.create_dicom_project(name, parent / "BIDS_MoonFlower", raw / "moon", raw / "flower", license_file)
 
 
 def test_create_dicom_project_scaffolds_and_links(dicom_study):
@@ -308,6 +308,13 @@ def test_create_dicom_project_scaffolds_and_links(dicom_study):
     assert moon_links == ["101", "102", "103"]
     link = bids / "sourcedata" / "FlowerThreat" / "104"
     assert link.is_symlink() and link.resolve() == (raw / "flower" / "104").resolve()
+
+
+def test_create_dicom_project_needs_existing_folder_above_parent(dicom_study):
+    parent, raw, license_file = dicom_study
+    ok, message = api.create_dicom_project("mf", parent / "typo" / "BIDS_MoonFlower", raw / "moon",
+                                           raw / "flower", license_file)
+    assert not ok and "doesn't exist" in message and not (parent / "typo").exists()
 
 
 def test_create_dicom_project_refuses_existing_folder(dicom_study):

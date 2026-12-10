@@ -672,23 +672,24 @@ def set_conversion_subjects(project: Project, selections: dict[str, list[str]]) 
     return True, f"{len(picked)} subject(s) chosen for conversion."
 
 
-def dicom_project_root(parent: Path, study: str) -> Path:
-    return parent / study / "bids_project"
+def dicom_project_root(parent: Path) -> Path:
+    return parent / "bids_project"
 
 
-def create_dicom_project(name: str, parent: Path, study: str, moon_source: Path, flower_source: Path,
+def create_dicom_project(name: str, parent: Path, moon_source: Path, flower_source: Path,
                          license_file: Path) -> tuple[bool, str]:
-    """A project that starts from raw DICOMs: makes <parent>/<study>/bids_project with
-    dcm2bids_scaffold, writes projects/<name>/config.yaml with conversion turned on, and links all
-    raw subjects into sourcedata/ (the subject choice can be changed on the BIDS Conversion step)."""
+    """A project that starts from raw DICOMs: makes <parent>/bids_project with dcm2bids_scaffold
+    (creating the parent folder if needed), writes projects/<name>/config.yaml with conversion turned
+    on, and links all raw subjects into sourcedata/ (the choice can be changed on the BIDS Conversion step)."""
     if not _NAME.fullmatch(name):
         return False, "Use only letters, digits, _ and - in the project name (no spaces)."
     if name in list_projects():
         return False, f"A project called '{name}' already exists; open it instead, or choose another name."
-    if not _NAME.fullmatch(study):
-        return False, "Use only letters, digits, _ and - in the study folder name (no spaces)."
-    if not parent.is_dir():
-        return False, f"Parent folder not found: {parent}"
+    parent = parent.expanduser().resolve()
+    if parent.exists() and not parent.is_dir():
+        return False, f"Parent folder is a file, not a folder: {parent}"
+    if not parent.parent.is_dir():
+        return False, f"Can't create {parent}: the folder it goes in ({parent.parent}) doesn't exist."
     for label, source in (("Moon", moon_source), ("Flower", flower_source)):
         if not source.is_dir():
             return False, f"{label} DICOM folder not found: {source}"
@@ -700,10 +701,11 @@ def create_dicom_project(name: str, parent: Path, study: str, moon_source: Path,
     if env is None or not (env / "bin" / "dcm2bids_scaffold").is_file():
         return False, "The BIDS converter isn't installed yet: use 'Set up BIDS converter' on the Setup check step."
 
-    bids_root = dicom_project_root(parent, study)
+    bids_root = dicom_project_root(parent)
     if bids_root.exists() and any(bids_root.iterdir()):
-        return False, (f"{bids_root} already exists and isn't empty. Choose another study folder name, "
+        return False, (f"{bids_root} already exists and isn't empty. Choose another parent folder, "
                        "or if it's already a BIDS dataset, use 'My data is already BIDS'.")
+    parent.mkdir(exist_ok=True)
     out = run([str(env / "bin" / "dcm2bids_scaffold"), "-o", str(bids_root)], timeout=120)
     if out.returncode != 0 or not (bids_root / "dataset_description.json").is_file():
         text = (out.stdout + out.stderr).strip()

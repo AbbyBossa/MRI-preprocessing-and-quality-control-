@@ -201,11 +201,10 @@ def _project_created(ok: bool, message: str, name: str) -> None:
 
 
 def new_dicom_project() -> None:
-    """Raw DICOMs: make <parent>/<study>/bids_project (dcm2bids_scaffold) and a project that converts into it."""
+    """Raw DICOMs: make <parent>/bids_project (dcm2bids_scaffold) and a project that converts into it."""
     name = st.text_input("Project name (letters, digits, _ or -)", key="new_name")
-    parent = path_field("Parent folder (the study folder is made inside it)", "dicom_parent",
-                        "Choose the parent folder for the new study folder")
-    study = st.text_input("Study folder name (letters, digits, _ or -)", key="dicom_study", placeholder="BIDS_MoonFlower")
+    parent = path_field("Parent folder: created if it doesn't exist yet (e.g. ~/Desktop/BIDS_MoonFlower)", "dicom_parent",
+                        "Choose the parent folder for bids_project (use New Folder to make one)")
     moon = path_field("Moon (MoonReward) DICOM folder: one folder per subject", "dicom_moon",
                       "Choose the Moon DICOM folder (one folder per subject)")
     flower = path_field("Flower (FlowerThreat) DICOM folder: one folder per subject", "dicom_flower",
@@ -213,9 +212,11 @@ def new_dicom_project() -> None:
     license_file = path_field("FreeSurfer license file (license.txt)", "dicom_license", "Choose your FreeSurfer license.txt",
                               file=True, help="Free from https://surfer.nmr.mgh.harvard.edu/registration.html")
 
-    ready = bool(name.strip() and study.strip() and parent and moon and flower and license_file)
-    if parent and study.strip():
-        root = api.dicom_project_root(parent, study.strip())
+    ready = bool(name.strip() and parent and moon and flower and license_file)
+    if parent:
+        root = api.dicom_project_root(parent)
+        if not parent.is_dir():
+            st.caption(f"`{parent}` doesn't exist yet; it will be created.")
         st.caption(f"BIDS folder to create: `{root}`  \nResults will go to `{root / 'derivatives'}`. "
                    "The DICOMs are not copied or moved: sourcedata/ gets links to the subjects you choose.")
         if " " in str(root):
@@ -230,7 +231,7 @@ def new_dicom_project() -> None:
             else:
                 st.write(f"{label}: {len(found)} subject folders found. You choose which to convert on the next steps.")
     if st.button("Create project", type="primary", disabled=not ready, key="create_dicom"):
-        ok, message = api.create_dicom_project(name.strip(), parent, study.strip(), moon, flower, license_file)
+        ok, message = api.create_dicom_project(name.strip(), parent, moon, flower, license_file)
         _project_created(ok, message, name.strip())
     if state.project and state.get("created_project") != state.project:
         st.caption(f"(Project '{state.project}' is still selected from before; create the new one to use it instead.)")
