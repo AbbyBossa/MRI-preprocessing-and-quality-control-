@@ -381,11 +381,17 @@ def conversion_summary(report: dict, log_text: str, open_failures: bool = False)
             "Result": "✅ converted" if c.get("success") else f"❌ failed (exit code {c.get('returncode')})",
             "Time": f"{float(c.get('elapsed_seconds') or 0) / 60:.1f} min",
         } for c in conversions]), hide_index=True, width="stretch")
-    if report:
-        if report.get("conversion_success"):
-            st.write("✅ Fieldmaps relabeled (rest / reward / threat) and IntendedFor added"
-                     if report.get("fieldmap_success") else
-                     f"❌ Fieldmap relabeling failed: {report.get('fieldmap_error') or 'see the log'}")
+    if report.get("conversion_success") and not report.get("fieldmap_success"):
+        st.error(f"❌ Fieldmap relabeling failed: {report.get('fieldmap_error') or 'see the full log'}")
+    elif report.get("conversion_success"):
+        rows = api.fieldmap_summary(log_text, conversions)
+        flagged = sum(r["Check"] != "✅" for r in rows)
+        title = (f"{'⚠️' if flagged else '✅'} Fieldmaps relabeled (rest / reward / threat) and IntendedFor added: "
+                 f"{len(rows)} session(s)" + (f", {flagged} need a look" if flagged else ""))
+        with st.expander(title, expanded=bool(flagged)):
+            st.caption("acq-rest fieldmaps point to the rest scan, the others to that session's reward or threat scan. "
+                       "AP+PA = both phase-encoding directions.")
+            st.dataframe(pd.DataFrame(rows), hide_index=True, width="stretch", height=min(38 + 35 * len(rows), 320))
     for c in conversions:
         failed = not c.get("success")
         with st.expander(f"{'❌' if failed else '✅'} {c.get('session')} sub-{c.get('subject')}: dcm2bids output",

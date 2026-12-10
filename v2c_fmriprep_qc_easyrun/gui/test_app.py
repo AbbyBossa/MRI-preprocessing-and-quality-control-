@@ -519,3 +519,21 @@ def test_finished_conversion_shows_summary_not_raw_json(dicom_study):
     assert table.iloc[0].to_dict() == {"Session": "Moon", "Subject": "sub-101", "Result": "✅ converted", "Time": "4.3 min"}
     shown = " ".join(c.value for c in at.code)
     assert "dcm2bids start" in shown and "\x1b" not in shown           # colour codes removed
+
+
+def test_fieldmap_summary_flags_sessions_that_need_a_look():
+    log = "\n".join([
+        "2026 - MainThread - /x/bids/sub-1/ses-moon: sub-1_ses-moon_acq-reward_dir-AP_run-01_epi.json -> acq-rest dir-AP IntendedFor=['a']",
+        "2026 - MainThread - /x/bids/sub-1/ses-moon: sub-1_ses-moon_acq-reward_dir-PA_run-01_epi.json -> acq-rest dir-PA IntendedFor=['a']",
+        "2026 - MainThread - /x/bids/sub-1/ses-moon: sub-1_ses-moon_acq-reward_dir-AP_run-02_epi.json -> acq-reward dir-AP IntendedFor=['b']",
+        "2026 - MainThread - No rest func found in /x/bids/sub-2/ses-flower",
+    ])
+    conversions = [{"subject": "1", "session": "Moon", "success": True},
+                   {"subject": "2", "session": "Flower", "success": True},
+                   {"subject": "3", "session": "Moon", "success": True},
+                   {"subject": "4", "session": "Moon", "success": False}]
+    rows = {r["Subject"]: r for r in api.fieldmap_summary(log, conversions)}
+    assert rows["sub-1"]["Fieldmaps relabeled"] == "rest: AP+PA · reward: AP" and rows["sub-1"]["Check"] == "✅"
+    assert rows["sub-2"]["Check"].startswith("⚠️ no rest scan found")
+    assert rows["sub-3"]["Check"].startswith("⚠️ no fieldmaps were relabeled")
+    assert "sub-4" not in rows                                       # failed conversions are listed above instead

@@ -750,3 +750,38 @@ def create_dicom_project(name: str, parent: Path, moon_source: Path, flower_sour
     if problems:
         return False, " ".join(problems)
     return True, f"Project '{name}' created; BIDS folder: {bids_root}"
+
+
+_FMAP_SET = re.compile(r"(sub-[^/\s]+)/(ses-[^/:\s]+): \S+ -> acq-(\w+) dir-(\w+) IntendedFor")
+_FMAP_PROBLEMS = (
+    (re.compile(r"No rest func found in \S*?(sub-[^/\s]+)/(ses-[^/\s]+)"), "no rest scan found, fieldmaps not relabeled"),
+    (re.compile(r"No reward/threat func found in \S*?(sub-[^/\s]+)/(ses-[^/\s]+)"), "no reward/threat scan found, fieldmaps not relabeled"),
+    (re.compile(r"Target exists, skipping rename: \S*?(sub-[^/\s]+)/(ses-[^/\s]+)/"), "a fieldmap name already existed, so one rename was skipped"),
+    (re.compile(r"Cannot update missing JSON: \S*?(sub-[^/\s]+)/(ses-[^/\s]+)/"), "a fieldmap JSON was missing, IntendedFor not added"),
+)
+
+
+def fieldmap_summary(log_text: str, conversions: list[dict]) -> list[dict]:
+    """Per converted subject/session: which fieldmaps were relabeled (from the conversion log) and
+    anything that needs a look. A session with no relabeling lines at all is flagged too."""
+    found: dict[tuple[str, str], dict[str, set]] = {}
+    problems: dict[tuple[str, str], list[str]] = {}
+    for line in log_text.splitlines():
+        if (m := _FMAP_SET.search(line)):
+            found.setdefault((m[1], m[2]), {}).setdefault(m[3], set()).add(m[4])
+        for pattern, text in _FMAP_PROBLEMS:
+            if (m := pattern.search(line)) and text not in problems.setdefault((m[1], m[2]), []):
+                problems[(m[1], m[2])].append(text)
+    rows = []
+    for c in conversions:
+        if not c.get("success"):
+            continue
+        key = (f"sub-{c.get('subject')}", f"ses-{str(c.get('session', '')).lower()}")
+        labels = found.get(key, {})
+        notes = problems.get(key, []) or ([] if labels else ["no fieldmaps were relabeled (none found?)"])
+        rows.append({
+            "Subject": key[0], "Session": c.get("session", ""),
+            "Fieldmaps relabeled": " · ".join(f"{acq}: {'+'.join(sorted(dirs))}" for acq, dirs in sorted(labels.items())) or "–",
+            "Check": "⚠️ " + "; ".join(notes) if notes else "✅",
+        })
+    return rows
