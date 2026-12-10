@@ -495,3 +495,27 @@ def test_creating_dicom_project_moves_on_to_conversion(dicom_study):
     assert not at.exception, at.exception
     assert at.title[0].value == "3. BIDS Conversion" and at.session_state["project"] == "mf"
     assert any("Project 'mf' created" in s.value for s in at.success)
+
+
+def test_finished_conversion_shows_summary_not_raw_json(dicom_study):
+    _create(dicom_study)
+    project = api.load_project("mf")
+    api.set_conversion_subjects(project, {"moon": ["101"], "flower": []})
+    logs = api.load_project("mf").output_root / "logs" / "bids_conversion"
+    logs.mkdir(parents=True)
+    (logs / "all.done").write_text("")
+    (logs / "all.log").write_text("Renaming fmap ...\n")
+    (logs / "all.report.json").write_text(json.dumps({
+        "success": True, "conversion_success": True, "fieldmap_success": True, "fieldmap_error": "",
+        "conversions": [{"session": "Moon", "subject": "101", "success": True, "returncode": 0,
+                         "elapsed_seconds": 257.3, "subject_dir": "/raw/moon/101",
+                         "stdout": "\x1b[38;5;39mINFO    | --- dcm2bids start ---\x1b[0m\n", "stderr": ""}]}))
+    at = AppTest.from_file(APP, default_timeout=30)
+    at.session_state["project"], at.session_state["step"] = "mf", 3
+    at.run()
+    assert not at.exception, at.exception
+    assert not at.json                                                  # no raw report
+    table = at.dataframe[0].value
+    assert table.iloc[0].to_dict() == {"Session": "Moon", "Subject": "sub-101", "Result": "✅ converted", "Time": "4.3 min"}
+    shown = " ".join(c.value for c in at.code)
+    assert "dcm2bids start" in shown and "\x1b" not in shown           # colour codes removed

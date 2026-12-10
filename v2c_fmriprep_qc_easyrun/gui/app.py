@@ -10,6 +10,7 @@ pipeline_api.py (checks, projects, runs, progress), qc_decisions.py (include/exc
 (statistics), results.py (saving). Runs keep going if the browser or this screen is closed.
 """
 
+import re
 import sys
 from pathlib import Path
 
@@ -359,6 +360,44 @@ def new_bids_project() -> None:
 
 
 # ---- 3. BIDS Conversion -----------------------------------------------------------------------------------
+_ANSI = re.compile(r"\x1b\[[0-9;]*m")
+
+
+def log_box(text: str, height: int = 320) -> None:
+    """Log text in a fixed-height box that scrolls up/down and wraps long lines (no sideways scrolling).
+    Terminal colour codes are removed."""
+    st.code(_ANSI.sub("", text).strip() or "(empty)", language=None, wrap_lines=True, height=height)
+
+
+def conversion_summary(report: dict, log_text: str, open_failures: bool = False) -> None:
+    """One row per converted subject/session, then each subject's dcm2bids output and the full log,
+    each in its own scrollable box."""
+    conversions = report.get("conversions") or []
+    if conversions:
+        st.markdown("**Results**")
+        st.dataframe(pd.DataFrame([{
+            "Session": c.get("session", ""),
+            "Subject": f"sub-{c.get('subject', '')}",
+            "Result": "✅ converted" if c.get("success") else f"❌ failed (exit code {c.get('returncode')})",
+            "Time": f"{float(c.get('elapsed_seconds') or 0) / 60:.1f} min",
+        } for c in conversions]), hide_index=True, width="stretch")
+    if report:
+        if report.get("conversion_success"):
+            st.write("✅ Fieldmaps relabeled (rest / reward / threat) and IntendedFor added"
+                     if report.get("fieldmap_success") else
+                     f"❌ Fieldmap relabeling failed: {report.get('fieldmap_error') or 'see the log'}")
+    for c in conversions:
+        failed = not c.get("success")
+        with st.expander(f"{'❌' if failed else '✅'} {c.get('session')} sub-{c.get('subject')}: dcm2bids output",
+                         expanded=open_failures and failed):
+            st.caption(f"DICOM folder: {c.get('subject_dir', '')}")
+            log_box("\n".join(part for part in (c.get("stdout", ""), c.get("stderr", "")) if part.strip()))
+    if log_text.strip():
+        with st.expander("Full conversion log", expanded=open_failures and not conversions):
+            log_box(log_text)
+
+
+
 def subject_picker(project) -> None:
     """Checkboxes per session (with Select all / Deselect all); changes are saved straight away."""
     st.markdown("#### Subjects to convert")
@@ -422,33 +461,22 @@ def step_bids_conversion() -> None:
 
     requirements_ok = all(check.ok for check in requirements)
 
+    log_text = status["log"].read_text(errors="replace") if status["log"].is_file() else ""
     if status["done"]:
-        report = status["report"]
-        if report.get("success"):
-            st.success("DICOM conversion completed successfully. Processing can continue.")
-        else:
-            st.error("Conversion did not complete successfully.")
-        if status["log"].is_file():
-            with st.expander("Conversion report and log"):
-                st.json(report)
-                st.code(status["log"].read_text(errors="replace")[-12000:] or "No log output.")
+        st.success("DICOM conversion completed successfully. Processing can continue.")
+        conversion_summary(status["report"], log_text)
     elif status["running"]:
         st.info("⏳ Conversion is running. This can take several minutes per subject; "
                 "click Refresh to see how it's going.")
         if st.button("Refresh", key="conversion_refresh"):
             st.rerun()
-        if status["log"].is_file():
-            with st.expander("Conversion log so far", expanded=True):
-                st.code(status["log"].read_text(errors="replace")[-6000:] or "No log output yet.")
+        st.markdown("**Log so far** (newest at the bottom)")
+        log_box(log_text or "No log output yet.")
     else:
-        log_text = status["log"].read_text(errors="replace") if status["log"].is_file() else ""
-        if log_text.strip():
-            st.error("The last conversion attempt did not finish. The end of its log is below; "
-                     "fix the problem it names, then start the conversion again.")
-            with st.expander("Last conversion log", expanded=True):
-                if status["report"]:
-                    st.json(status["report"], expanded=False)
-                st.code(log_text[-6000:])
+        if log_text.strip() or status["report"]:
+            st.error("The last conversion attempt did not finish. Its results and log are below; "
+                     "fix the problem they name, then start the conversion again.")
+            conversion_summary(status["report"], log_text, open_failures=True)
         else:
             st.warning("Conversion has not run yet.")
         if status["pending"] and status["report"].get("conversions"):
