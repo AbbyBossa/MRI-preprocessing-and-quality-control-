@@ -498,6 +498,7 @@ def conversion_status(project: Project) -> dict:
         "enabled": str(config.get("enabled", False)).lower() in ("true", "1", "yes") or config.get("enabled") is True,
         "configured": bool(config.get("moon_source") or config.get("flower_source")),
         "done": marker.is_file() and not pending and bool(data.get("success")),
+        "running": run_alive(run_record(project.name)),
         "pending": pending,
         "report": data,
         "log": project.output_root / "logs" / "bids_conversion" / "all.log",

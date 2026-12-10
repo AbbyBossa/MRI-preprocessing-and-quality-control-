@@ -432,15 +432,34 @@ def step_bids_conversion() -> None:
             with st.expander("Conversion report and log"):
                 st.json(report)
                 st.code(status["log"].read_text(errors="replace")[-12000:] or "No log output.")
+    elif status["running"]:
+        st.info("⏳ Conversion is running. This can take several minutes per subject; "
+                "click Refresh to see how it's going.")
+        if st.button("Refresh", key="conversion_refresh"):
+            st.rerun()
+        if status["log"].is_file():
+            with st.expander("Conversion log so far", expanded=True):
+                st.code(status["log"].read_text(errors="replace")[-6000:] or "No log output yet.")
     else:
-        st.warning("Conversion has not completed successfully yet.")
+        log_text = status["log"].read_text(errors="replace") if status["log"].is_file() else ""
+        if log_text.strip():
+            st.error("The last conversion attempt did not finish. The end of its log is below; "
+                     "fix the problem it names, then start the conversion again.")
+            with st.expander("Last conversion log", expanded=True):
+                if status["report"]:
+                    st.json(status["report"], expanded=False)
+                st.code(log_text[-6000:])
+        else:
+            st.warning("Conversion has not run yet.")
         if status["pending"] and status["report"].get("conversions"):
             st.info(f"{len(status['pending'])} chosen subject(s) not converted yet: "
                     + ", ".join(f"{session} {s}" for session, s in status["pending"]))
         if st.button("Start DICOM conversion", type="primary", disabled=not (requirements_ok and status["pending"])):
             ok, message = api.start_conversion(project.name)
-            (st.success if ok else st.error)(message)
-            st.rerun()
+            if ok:
+                state.flash = "Conversion started. " + message
+                st.rerun()
+            st.error(message)
 
     mapping, _ = api.resolve_mapping_config(project)  # problems already shown in the checks above
     st.markdown("#### Sequence mapping")

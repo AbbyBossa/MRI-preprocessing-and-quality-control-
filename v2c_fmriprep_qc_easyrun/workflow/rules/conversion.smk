@@ -20,7 +20,7 @@ rule bids_conversion:
         moon_source=CONVERSION.get("moon_source", ""),
         flower_source=CONVERSION.get("flower_source", ""),
         mapping_config=CONVERSION.get("mapping_config", ""),
-        dcm2bids=CONVERSION.get("dcm2bids", ""),
+        dcm2bids=DCM2BIDS,
         workers=int(CONVERSION.get("workers", 1)),
         timeout=int(CONVERSION.get("timeout", 3600)),
         sessions=" ".join(name for key, name in (("moon", "Moon"), ("flower", "Flower"))
@@ -41,6 +41,7 @@ rule bids_conversion:
           --workers {params.workers}
           --timeout {params.timeout}
           --report {params.report:q}
+          --dcm2bids {params.dcm2bids:q}
         )
         if [ -n "{params.moon_subjects}" ]; then
           read -r -a moon_subjects <<< "{params.moon_subjects}"
@@ -50,7 +51,6 @@ rule bids_conversion:
           read -r -a flower_subjects <<< "{params.flower_subjects}"
           args+=(--flower-subjects "${{flower_subjects[@]}}")
         fi
-        if [ -n {params.dcm2bids:q} ]; then args+=(--dcm2bids {params.dcm2bids:q}); fi
         {params.python:q} {params.wrapper:q} "${{args[@]}}" >> {log:q} 2>&1
         touch {output:q}
         """
